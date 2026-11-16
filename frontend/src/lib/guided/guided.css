@@ -395,3 +395,19 @@
 
 /* Product name at the top of the About pane */
 .guided .aboutName { margin: 0; font-size: 16px; font-weight: bold; color: var(--text); }
+
+/* Family switcher (Mosaik decision 21): question in the first box, panel "Other services" */
+.guided .familyAsk { margin: 0 0 10px; font-weight: 600; }
+.guided .familyBtn.on { border-color: var(--accent); }
+.guided .famIntro { margin: 0 0 10px; }
+.guided .famRow { display: flex; gap: 10px; align-items: center; padding: 8px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 6px; color: inherit; text-decoration: none; }
+.guided a.famRow:hover, .guided a.famRow:focus-visible { border-color: var(--accent); }
+.guided .famRow.on { border-color: var(--accent); }
+.guided .famIcon { width: 32px; height: 32px; flex: none; display: grid; place-items: center; }
+.guided .famIcon img { width: 32px; height: 32px; display: block; }
+.guided .famLetter { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 6px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.guided .famText { flex: 1; min-width: 0; }
+.guided .famText strong { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.guided .famSub { display: block; color: var(--muted); font-size: 13px; }
+.guided .famRow.on .famSub { color: var(--accent); }
+.guided .famGo { color: var(--muted); font-size: 18px; }

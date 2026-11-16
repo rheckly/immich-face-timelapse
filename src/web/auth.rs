@@ -11,6 +11,11 @@
 //! expiry and a fingerprint of user name and password, so changing either
 //! makes all old cookies invalid. The signing key is created at random on the
 //! first start and kept in the config folder (`.session-key`, mode 600).
+//!
+//! Family login (see `web::family`): with `FAMILY_SECRET` the login also sets
+//! the cookie `family_session` for all services of the family, and a valid
+//! `family_session` from another service counts as signed in. Only while this
+//! login is on.
 
 use axum::{
     extract::{ConnectInfo, Request, State},
@@ -28,6 +33,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
+
+use crate::web::family::FamilyLogin;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -126,13 +133,20 @@ pub struct Auth {
     login: Option<Login>,
     /// Failed attempts per client IP.
     fails: Mutex<HashMap<IpAddr, Vec<Instant>>>,
+    /// Family login (design decision 21); only used while `login` is on.
+    family: FamilyLogin,
 }
 
 impl Auth {
     pub fn new(login: Option<Login>) -> Arc<Self> {
+        Self::with_family(login, FamilyLogin::off())
+    }
+
+    pub fn with_family(login: Option<Login>, family: FamilyLogin) -> Arc<Self> {
         Arc::new(Self {
             login,
             fails: Mutex::new(HashMap::new()),
+            family,
         })
     }
 
@@ -151,21 +165,35 @@ impl Auth {
             .unwrap_or_else(|| "admin".to_string());
         tracing::info!("Login on for user '{}'", user);
         let name = std::env::var("LOGIN_NAME").ok();
-        Self::new(Some(
-            Login::new(user, password, load_key(config_dir)).with_name(name),
-        ))
+        Self::with_family(
+            Some(Login::new(user, password, load_key(config_dir)).with_name(name)),
+            FamilyLogin::from_env(),
+        )
+    }
+
+    /// Whether the family cookie is set and read (login on and family on).
+    pub fn family_enabled(&self) -> bool {
+        self.login.is_some() && self.family.enabled
     }
 
     pub fn enabled(&self) -> bool {
         self.login.is_some()
     }
 
+    /// The signed-in user: first the own cookie, then `family_session`.
+    /// `None` when the login is off.
+    fn session_user(&self, headers: &HeaderMap) -> Option<String> {
+        let login = self.login.as_ref()?;
+        let t = now();
+        if cookie(headers, COOKIE_NAME).is_some_and(|c| login.verify(&c, t)) {
+            return Some(login.user.clone());
+        }
+        self.family.session_user(headers, t)
+    }
+
     /// Whether the request carries a valid session (always true when off).
     fn signed_in(&self, headers: &HeaderMap) -> bool {
-        match &self.login {
-            None => true,
-            Some(login) => cookie(headers, COOKIE_NAME).is_some_and(|t| login.verify(&t, now())),
-        }
+        self.login.is_none() || self.session_user(headers).is_some()
     }
 
     /// Minutes until `ip` may try again, if it is blocked.
@@ -332,6 +360,7 @@ fn is_public(path: &str) -> bool {
             | "/api/auth/login"
             | "/api/auth/logout"
             | "/api/auth/session"
+            | "/api/internal/shares" // own key instead of a login (web::shares)
     ) || path.starts_with("/brand/") // logos for the login page and link previews
 }
 
@@ -415,6 +444,7 @@ pub async fn login(State(auth): State<Arc<Auth>>, req: Request) -> Response {
         .map(|c| c.0.ip());
     let ip = client_ip(peer, req.headers());
     let https = is_https(req.headers());
+    let host = host(req.headers());
     let body = match axum::body::to_bytes(req.into_body(), 16 * 1024).await {
         Ok(b) => b,
         Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
@@ -463,10 +493,28 @@ pub async fn login(State(auth): State<Arc<Auth>>, req: Request) -> Response {
     if https {
         cookie.push_str("; Secure");
     }
-    set_cookie(
+    let mut res = set_cookie(
         Json(serde_json::json!({ "ok": true })).into_response(),
         &cookie,
-    )
+    );
+    if auth.family.enabled {
+        // Family login: valid for the other services too, always 30 days
+        let value = auth
+            .family
+            .make_value(&login.user, REMEMBER_SECS / 86400, now());
+        let max_age = body.remember.then_some(REMEMBER_SECS);
+        res = set_cookie(res, &auth.family.header(&value, &host, https, max_age));
+    }
+    res
+}
+
+/// `Host` of the request (for the domain of the family cookie).
+fn host(headers: &HeaderMap) -> String {
+    headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string()
 }
 
 fn too_many(minutes: u64) -> Response {
@@ -485,29 +533,44 @@ fn set_cookie(mut res: Response, cookie: &str) -> Response {
     res
 }
 
-/// `POST /api/auth/logout`: delete the cookie.
-pub async fn logout(headers: HeaderMap) -> Response {
+/// `POST /api/auth/logout`: delete the cookie, and the family cookie (signed
+/// out of all services of the family).
+pub async fn logout(State(auth): State<Arc<Auth>>, headers: HeaderMap) -> Response {
+    let https = is_https(&headers);
     let mut cookie = format!(
         "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
         COOKIE_NAME
     );
-    if is_https(&headers) {
+    if https {
         cookie.push_str("; Secure");
     }
-    set_cookie(
+    let mut res = set_cookie(
         Json(serde_json::json!({ "ok": true })).into_response(),
         &cookie,
-    )
+    );
+    if auth.family_enabled() {
+        res = set_cookie(
+            res,
+            &auth.family.header("", &host(&headers), https, Some(0)),
+        );
+    }
+    res
 }
 
 /// `GET /api/auth/session`: `{enabled, user, name, version}`; `user` and
 /// `name` only when signed in. The version is shown on the login card.
 pub async fn session(State(auth): State<Arc<Auth>>, headers: HeaderMap) -> Json<SessionInfo> {
-    let (user, name) = match &auth.login {
-        Some(login) if auth.signed_in(&headers) => (
-            Some(login.user.clone()),
-            Some(login.name.clone().unwrap_or_else(|| login.user.clone())),
-        ),
+    // The display name `LOGIN_NAME` belongs to the own user; a user signed
+    // in by another service of the family shows its user name.
+    let (user, name) = match (&auth.login, auth.session_user(&headers)) {
+        (Some(login), Some(user)) => {
+            let name = if user == login.user {
+                login.name.clone().unwrap_or_else(|| user.clone())
+            } else {
+                user.clone()
+            };
+            (Some(user), Some(name))
+        }
         _ => (None, None),
     };
     Json(SessionInfo {
@@ -738,8 +801,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_has_display_name() {
-        let named =
-            Login::new("roger", "secret", [7u8; 32]).with_name(Some(" Roger Heckly ".into()));
+        let named = Login::new("roger", "secret", [7u8; 32]).with_name(Some(" Jane Doe ".into()));
         let token = named.token(now() + 60);
         let app = app(Auth::new(Some(named)));
         let cookie = format!("{}={}", COOKIE_NAME, token);
@@ -747,7 +809,7 @@ mod tests {
         let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["user"], "roger");
-        assert_eq!(v["name"], "Roger Heckly");
+        assert_eq!(v["name"], "Jane Doe");
         // Not signed in: neither user nor name
         let res = call(&app, "GET", "/api/auth/session", None, "").await;
         let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
@@ -788,5 +850,176 @@ mod tests {
         )
         .await;
         assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+    const FAMILY_SECRET: &str = "x-x-x-x-x-x-x-x-x-x-x-x-x-x-x-x";
+
+    fn family() -> FamilyLogin {
+        FamilyLogin::new(FAMILY_SECRET, ".example.com", true)
+    }
+
+    fn set_cookies(res: &Response) -> Vec<String> {
+        res.headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_string())
+            .collect()
+    }
+
+    async fn call_host(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        cookie: Option<&str>,
+        body: &str,
+    ) -> Response {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "face-timelapse.example.com")
+            .header("x-forwarded-proto", "https");
+        if let Some(c) = cookie {
+            req = req.header(header::COOKIE, c);
+        }
+        if !body.is_empty() {
+            req = req.header(header::CONTENT_TYPE, "application/json");
+        }
+        app.clone()
+            .oneshot(req.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn json(res: Response) -> serde_json::Value {
+        let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn family_cookie_from_another_service() {
+        let named = Login::new("roger", "secret", [7u8; 32]).with_name(Some("Roger".into()));
+        let app = app(Auth::with_family(Some(named), family()));
+        // Signed by another service of the family for another user
+        let value = family().make_value("anna", 1, now());
+        let cookie = format!("{}={}", crate::web::family::COOKIE, value);
+        assert_eq!(
+            call(&app, "GET", "/api/people", Some(&cookie), "")
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let v = json(call(&app, "GET", "/api/auth/session", Some(&cookie), "").await).await;
+        assert_eq!(v["user"], "anna");
+        assert_eq!(v["name"], "anna");
+        // Own user: LOGIN_NAME as display name
+        let value = family().make_value("roger", 1, now());
+        let cookie = format!("{}={}", crate::web::family::COOKIE, value);
+        let v = json(call(&app, "GET", "/api/auth/session", Some(&cookie), "").await).await;
+        assert_eq!(v["name"], "Roger");
+        // Other secret: refused
+        let bad = FamilyLogin::new(&"z".repeat(40), "", true).make_value("roger", 1, now());
+        let cookie = format!("{}={}", crate::web::family::COOKIE, bad);
+        assert_eq!(
+            call(&app, "GET", "/api/people", Some(&cookie), "")
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn login_sets_both_and_logout_clears_both() {
+        let app = app(Auth::with_family(Some(login()), family()));
+        let ok = call_host(
+            &app,
+            "POST",
+            "/api/auth/login",
+            None,
+            r#"{"username":"roger","password":"secret","remember":true}"#,
+        )
+        .await;
+        assert_eq!(ok.status(), StatusCode::OK);
+        let cookies = set_cookies(&ok);
+        assert_eq!(cookies.len(), 2);
+        let fam = cookies
+            .iter()
+            .find(|c| c.starts_with("family_session=v1.roger."))
+            .unwrap();
+        for part in [
+            "Path=/",
+            "Domain=.example.com",
+            "HttpOnly",
+            "SameSite=Lax",
+            "Max-Age=2592000",
+            "Secure",
+        ] {
+            assert!(fam.contains(part), "{part} in {fam}");
+        }
+        let session = fam.split(';').next().unwrap();
+        assert_eq!(
+            call(&app, "GET", "/api/people", Some(session), "")
+                .await
+                .status(),
+            StatusCode::OK
+        );
+
+        // Without "Stay signed in": session cookie (no Max-Age)
+        let ok = call_host(
+            &app,
+            "POST",
+            "/api/auth/login",
+            None,
+            r#"{"username":"roger","password":"secret"}"#,
+        )
+        .await;
+        assert!(set_cookies(&ok).iter().all(|c| !c.contains("Max-Age")));
+
+        let out = call_host(&app, "POST", "/api/auth/logout", None, "").await;
+        let cookies = set_cookies(&out);
+        assert_eq!(cookies.len(), 2);
+        assert!(cookies.iter().all(|c| c.contains("Max-Age=0")));
+        assert!(cookies
+            .iter()
+            .any(|c| c.starts_with("family_session=;") && c.contains("Domain=.example.com")));
+    }
+
+    #[tokio::test]
+    async fn family_off_or_login_off() {
+        let value = family().make_value("roger", 1, now());
+        let cookie = format!("{}={}", crate::web::family::COOKIE, value);
+        // FAMILY_SSO off: only the own cookie, the family cookie is ignored
+        let app_off = app(Auth::with_family(
+            Some(login()),
+            FamilyLogin::new(FAMILY_SECRET, "", false),
+        ));
+        let ok = call(
+            &app_off,
+            "POST",
+            "/api/auth/login",
+            None,
+            r#"{"username":"roger","password":"secret"}"#,
+        )
+        .await;
+        let cookies = set_cookies(&ok);
+        assert_eq!(cookies.len(), 1);
+        assert!(cookies[0].starts_with(COOKIE_NAME));
+        assert_eq!(
+            call(&app_off, "GET", "/api/people", Some(&cookie), "")
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            set_cookies(&call(&app_off, "POST", "/api/auth/logout", None, "").await).len(),
+            1
+        );
+        // Own login off: everything open, no family cookie
+        let open = app(Auth::with_family(None, family()));
+        let v = json(call(&open, "GET", "/api/auth/session", Some(&cookie), "").await).await;
+        assert_eq!(v["enabled"], false);
+        assert!(v["user"].is_null());
+        assert_eq!(
+            set_cookies(&call(&open, "POST", "/api/auth/logout", None, "").await).len(),
+            1
+        );
     }
 }

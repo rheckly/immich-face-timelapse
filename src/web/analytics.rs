@@ -1,9 +1,12 @@
 //! Optional page-view statistics with [Umami](https://umami.is).
 //!
-//! Off unless both `UMAMI_URL` (address of the Umami server, or the full URL
-//! of its tracker script) and `UMAMI_WEBSITE_ID` are set. The app loads the
-//! tracker through [`get_analytics`]; the public share pages embed it with
-//! [`share_tag`], which reports the page without its secret token.
+//! `UMAMI_URL` is the address of the Umami server (or the full URL of its
+//! tracker script). Two websites are counted separately, each only when its
+//! id is set:
+//! - `UMAMI_WEBSITE_ID`: the app itself, loaded through [`get_analytics`];
+//! - `UMAMI_LINKS_ID`: the public share pages (shared by all services on the
+//!   links address), embedded with [`share_tag`], which reports the page
+//!   without its secret token and tags it with [`LINKS_TAG`].
 
 use axum::Json;
 use serde::Serialize;
@@ -15,11 +18,24 @@ pub struct Umami {
     pub website_id: String,
 }
 
-/// Umami settings from the environment, `None` when not configured.
+/// Umami settings of the app from the environment, `None` when not configured.
 pub fn umami() -> Option<Umami> {
+    umami_for("UMAMI_WEBSITE_ID")
+}
+
+/// Umami tag of the share pages; the services name their tags after their
+/// app hosts (smart-album, mosaic, collage, reel, face-timelapse).
+pub const LINKS_TAG: &str = "face-timelapse";
+
+/// Umami settings of the share pages, `None` without `UMAMI_LINKS_ID`.
+fn umami_links() -> Option<Umami> {
+    umami_for("UMAMI_LINKS_ID")
+}
+
+fn umami_for(id_var: &str) -> Option<Umami> {
     from_values(
         std::env::var("UMAMI_URL").ok().as_deref(),
-        std::env::var("UMAMI_WEBSITE_ID").ok().as_deref(),
+        std::env::var(id_var).ok().as_deref(),
     )
 }
 
@@ -34,7 +50,7 @@ fn from_values(url: Option<&str>, id: Option<&str>) -> Option<Umami> {
     let id_ok = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     if !url_ok || !id_ok {
         if !url.is_empty() || !id.is_empty() {
-            tracing::warn!("UMAMI_URL or UMAMI_WEBSITE_ID is invalid, statistics are off");
+            tracing::warn!("UMAMI_URL or an Umami website id is invalid, statistics are off");
         }
         return None;
     }
@@ -54,19 +70,23 @@ pub async fn get_analytics() -> Json<Option<Umami>> {
     Json(umami())
 }
 
-/// Script tag for a public share page. The share link holds a secret token,
-/// so the page is reported as `/s/` instead of its real address.
-pub fn share_tag() -> String {
-    match umami() {
-        Some(u) => tag(&u),
+/// Script tag for a public share page (website `UMAMI_LINKS_ID`, empty
+/// without it). The share link holds a secret token, so the page is reported
+/// as `<prefix>/` instead of its real address; the fixed tag [`LINKS_TAG`]
+/// keeps the services sharing the links website apart.
+pub fn share_tag(prefix: &str) -> String {
+    match umami_links() {
+        Some(u) => tag(&u, prefix),
         None => String::new(),
     }
 }
 
-fn tag(u: &Umami) -> String {
+fn tag(u: &Umami, prefix: &str) -> String {
+    let tag = LINKS_TAG;
     format!(
-        "<script defer src=\"{}\" data-website-id=\"{}\" data-auto-track=\"false\" \
-         onload=\"umami.track(function (p) {{ p.url = '/s/'; return p; }})\"></script>\n",
+        "<script defer src=\"{}\" data-website-id=\"{}\" data-tag=\"{tag}\" \
+         data-auto-track=\"false\" \
+         onload=\"umami.track(function (p) {{ p.url = '{prefix}/'; return p; }})\"></script>\n",
         u.script, u.website_id
     )
 }
@@ -107,8 +127,10 @@ mod tests {
     #[test]
     fn share_tag_hides_token() {
         let u = from_values(Some("https://umami.example.com"), Some("abc")).unwrap();
-        let t = tag(&u);
+        let t = tag(&u, "/face-timelapses");
         assert!(t.contains("data-auto-track=\"false\""));
-        assert!(t.contains("p.url = '/s/'"));
+        assert!(t.contains("p.url = '/face-timelapses/'"));
+        assert!(t.contains("data-website-id=\"abc\""));
+        assert!(t.contains("data-tag=\"face-timelapse\""));
     }
 }

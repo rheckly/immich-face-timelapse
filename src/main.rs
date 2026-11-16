@@ -84,11 +84,12 @@ async fn main() -> anyhow::Result<()> {
     // Create router
     let app = web::create_router(state.clone());
 
-    // Public listener for shared links (only /s/<token>, see web::shares)
+    // Public listener for shared links (only /<prefix>/<token>/, see web::shares)
     let share_addr = SocketAddr::from(([0, 0, 0, 0], web::shares::share_port()));
     match tokio::net::TcpListener::bind(share_addr).await {
         Ok(share_listener) => {
             tracing::info!("Share links served on http://{}", share_addr);
+            web::shares::log_public_url();
             let public = web::shares::public_router(state.clone());
             tokio::spawn(async move {
                 // Peer address: a view counts once per address (see web::shares)

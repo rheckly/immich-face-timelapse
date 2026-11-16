@@ -72,13 +72,14 @@
 <input
   id="g-share-url"
   type="text"
-  placeholder="https://timelapse-share.example.ch"
+  placeholder={shares.default_url || 'https://links.example.org/face-timelapses'}
   bind:value={shareUrl}
   oninput={() => (shareMsg = '')}
   onchange={saveShareUrl}
   onkeydown={(e) => e.key === 'Enter' && saveShareUrl()}
 />
-{#if shareMsg}<p class="muted small">{shareMsg}</p>{/if}
+{#if shareMsg}<p class="muted small">{shareMsg}</p>
+{:else if shares.default_url && !shares.own_url}<p class="muted small">{t('settings.shareFromStack')}</p>{/if}
 
 <p class="muted small mt">{t('settings.global')}</p>
 

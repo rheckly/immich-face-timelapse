@@ -1,0 +1,557 @@
+//! Family of the Immich add-on services (design decision 21 of 16.11.2026):
+//! register and family login. Rebuilt 1:1 from Mosaik 0.4.25
+//! (`immich-mosaik/app/family.py`).
+//!
+//! Register: one file `family.json` (`FAMILY_FILE`, default
+//! `/family/family.json`), mounted read-only into every container. A list of
+//! `{"id", "name", "url", "new_path", "enabled"}`. Missing or broken file: no
+//! switcher, no error. Invalid entries are skipped one by one. The file is
+//! read again on every request.
+//!
+//! Family login: after the login every service also sets the cookie
+//! `family_session` on the parent domain (`FAMILY_COOKIE_DOMAIN`). Value:
+//!
+//! ```text
+//! v1.<user, URL-encoded>.<expiry in Unix seconds>.<HMAC-SHA256 hex>
+//! ```
+//!
+//! The signature is HMAC-SHA256 with the key `FAMILY_SECRET` (UTF-8) over
+//! `v1.<user>.<expiry>`, i.e. everything before the last dot. Every service
+//! with the same `FAMILY_SECRET` accepts the cookie. `FAMILY_SSO=off` or a
+//! missing or short `FAMILY_SECRET` (< 16 characters) turns the family login
+//! off for this service.
+
+use axum::{extract::State, http::HeaderMap, response::IntoResponse, Json};
+use hmac::{Hmac, Mac};
+use serde::Serialize;
+use serde_json::Value;
+use sha2::Sha256;
+use std::path::PathBuf;
+use std::sync::Arc;
+use subtle::ConstantTimeEq;
+
+/// Name of the family cookie.
+pub const COOKIE: &str = "family_session";
+const VERSION: &str = "v1";
+/// Shortest `FAMILY_SECRET` that turns the family login on.
+const MIN_SECRET: usize = 16;
+/// Own id of this service in the register.
+pub const OWN_ID: &str = "timelapse";
+
+// ---------- Register ----------
+
+/// One active service of the family.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Service {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub new_path: String,
+}
+
+/// `^[a-z0-9][a-z0-9-]{0,31}$`
+fn valid_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    !b.is_empty()
+        && b.len() <= 32
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+/// `^https?://[^/\s]+`
+fn valid_url(url: &str) -> bool {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"));
+    rest.and_then(|r| r.chars().next())
+        .is_some_and(|c| c != '/' && !c.is_whitespace())
+}
+
+/// A valid entry or `None`.
+fn entry(raw: &Value) -> Option<Service> {
+    let obj = raw.as_object()?;
+    let id = obj.get("id")?.as_str()?;
+    let name = obj.get("name")?.as_str()?.trim();
+    let url = obj.get("url")?.as_str()?;
+    let new_path = match obj.get("new_path") {
+        None => "/",
+        Some(v) => v.as_str()?,
+    };
+    if !valid_id(id) || name.is_empty() || !valid_url(url) {
+        return None;
+    }
+    if !new_path.starts_with('/') || new_path.starts_with("//") {
+        return None;
+    }
+    if !matches!(obj.get("enabled"), None | Some(Value::Bool(true))) {
+        return None;
+    }
+    Some(Service {
+        id: id.to_string(),
+        name: name.to_string(),
+        url: url.trim_end_matches('/').to_string(),
+        new_path: new_path.to_string(),
+    })
+}
+
+/// The active services from the text of `family.json`, in file order.
+/// Broken: empty list. `{"services": [...]}` is accepted too.
+pub fn parse_register(text: &[u8]) -> Vec<Service> {
+    let Ok(mut data) = serde_json::from_slice::<Value>(text) else {
+        return Vec::new();
+    };
+    if let Value::Object(mut obj) = data {
+        data = obj.remove("services").unwrap_or(Value::Null);
+    }
+    let Value::Array(list) = data else {
+        return Vec::new();
+    };
+    let mut out: Vec<Service> = Vec::new();
+    for s in list.iter().filter_map(entry) {
+        if !out.iter().any(|o| o.id == s.id) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// Answer of `GET /api/family`.
+#[derive(Debug, Serialize)]
+pub struct View {
+    #[serde(rename = "self")]
+    pub own: String,
+    pub services: Vec<Service>,
+}
+
+/// The register file and the own id.
+pub struct Register {
+    pub path: PathBuf,
+    pub own_id: String,
+}
+
+impl Register {
+    pub fn new(path: impl Into<PathBuf>, own_id: impl Into<String>) -> Arc<Self> {
+        Arc::new(Self {
+            path: path.into(),
+            own_id: own_id.into(),
+        })
+    }
+
+    /// `FAMILY_FILE` (default `/family/family.json`) and `FAMILY_ID` (default
+    /// `timelapse`).
+    pub fn from_env() -> Arc<Self> {
+        let path = std::env::var("FAMILY_FILE")
+            .ok()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "/family/family.json".to_string());
+        let own_id = std::env::var("FAMILY_ID")
+            .ok()
+            .filter(|i| !i.is_empty())
+            .unwrap_or_else(|| OWN_ID.to_string());
+        Self::new(path, own_id.trim())
+    }
+
+    /// Address of this app from the register (also when disabled there).
+    pub fn own_url(&self) -> Option<String> {
+        std::fs::read(&self.path)
+            .map(|t| parse_register(&t))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|s| s.id == self.own_id)
+            .map(|s| s.url)
+    }
+
+    /// No switcher if no service other than this one is active.
+    pub fn view(&self) -> View {
+        let mut services = std::fs::read(&self.path)
+            .map(|t| parse_register(&t))
+            .unwrap_or_default();
+        if !services.iter().any(|s| s.id != self.own_id) {
+            services.clear();
+        }
+        View {
+            own: self.own_id.clone(),
+            services,
+        }
+    }
+}
+
+/// `GET /api/family` (behind the login like every API).
+pub async fn get_family(State(register): State<Arc<Register>>) -> impl IntoResponse {
+    let r = register.clone();
+    let view = tokio::task::spawn_blocking(move || r.view())
+        .await
+        .unwrap_or(View {
+            own: register.own_id.clone(),
+            services: Vec::new(),
+        });
+    Json(view)
+}
+
+/// Route of the family switcher, with its own state.
+pub fn routes(register: Arc<Register>) -> axum::Router {
+    axum::Router::new()
+        .route("/api/family", axum::routing::get(get_family))
+        .with_state(register)
+}
+
+// ---------- Family login ----------
+
+fn sign(secret: &[u8], payload: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC takes any key length");
+    mac.update(payload.as_bytes());
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
+}
+
+/// The family cookie: secret, domain and on/off.
+pub struct FamilyLogin {
+    pub enabled: bool,
+    secret: Vec<u8>,
+    domain: String,
+}
+
+impl FamilyLogin {
+    pub fn new(secret: &str, domain: &str, sso: bool) -> Self {
+        let secret = secret.trim();
+        let enabled = sso && secret.chars().count() >= MIN_SECRET;
+        Self {
+            enabled,
+            secret: if enabled {
+                secret.as_bytes().to_vec()
+            } else {
+                Vec::new()
+            },
+            domain: domain.trim().to_string(),
+        }
+    }
+
+    /// Off: no cookie is set, read or cleared.
+    pub fn off() -> Self {
+        Self::new("", "", false)
+    }
+
+    /// `FAMILY_SECRET`, `FAMILY_COOKIE_DOMAIN`, `FAMILY_SSO` (off with
+    /// off/0/false/no/aus).
+    pub fn from_env() -> Self {
+        let sso = std::env::var("FAMILY_SSO")
+            .ok()
+            .map(|v| v.trim().to_lowercase())
+            .filter(|v| !v.is_empty())
+            .is_none_or(|v| !matches!(v.as_str(), "off" | "0" | "false" | "no" | "aus"));
+        Self::new(
+            &std::env::var("FAMILY_SECRET").unwrap_or_default(),
+            &std::env::var("FAMILY_COOKIE_DOMAIN").unwrap_or_default(),
+            sso,
+        )
+    }
+
+    /// Cookie value for `user`, valid until `now + days`.
+    pub fn make_value(&self, user: &str, days: u64, now: u64) -> String {
+        let expires = now + days * 86400;
+        let payload = format!("{}.{}.{}", VERSION, urlencoding::encode(user), expires);
+        let sig = sign(&self.secret, &payload);
+        format!("{}.{}", payload, sig)
+    }
+
+    /// The user of a cookie value, else `None` (wrongly signed, expired, off).
+    pub fn user_from_value(&self, value: &str, now: u64) -> Option<String> {
+        if !self.enabled || value.matches('.').count() != 3 {
+            return None;
+        }
+        let mut parts = value.split('.');
+        let (version, quoted, expires, sig) =
+            (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        if version != VERSION || expires.is_empty() || !expires.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let expected = sign(&self.secret, &format!("{}.{}.{}", version, quoted, expires));
+        if !bool::from(sig.as_bytes().ct_eq(expected.as_bytes())) {
+            return None;
+        }
+        // Like Python's int(expires) < time.time()
+        match expires.parse::<u64>() {
+            Ok(e) if e > now => {}
+            _ => return None,
+        }
+        let user =
+            String::from_utf8_lossy(&urlencoding::decode_binary(quoted.as_bytes())).into_owned();
+        (!user.is_empty()).then_some(user)
+    }
+
+    /// The user of the first valid `family_session` cookie of the request.
+    pub fn session_user(&self, headers: &HeaderMap, now: u64) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        headers
+            .get_all(axum::http::header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .filter_map(|part| {
+                let part = part.trim();
+                let (name, val) = part.split_once('=').unwrap_or((part, ""));
+                (name == COOKIE).then_some(val)
+            })
+            .find_map(|val| self.user_from_value(val, now))
+    }
+
+    /// The cookie domain if the request host lies under it, else "" (cookie
+    /// only for this host).
+    pub fn cookie_domain(&self, host: &str) -> String {
+        let domain = self.domain.trim_start_matches('.').to_lowercase();
+        let host = host.split(':').next().unwrap_or("").trim().to_lowercase();
+        if !domain.is_empty() && (host == domain || host.ends_with(&format!(".{}", domain))) {
+            format!(".{}", domain)
+        } else {
+            String::new()
+        }
+    }
+
+    /// `Set-Cookie` for `family_session`; value "" with max_age 0 clears it.
+    pub fn header(&self, value: &str, host: &str, https: bool, max_age: Option<u64>) -> String {
+        let domain = self.cookie_domain(host);
+        let mut parts = vec![format!("{}={}", COOKIE, value), "Path=/".to_string()];
+        if !domain.is_empty() {
+            parts.push(format!("Domain={}", domain));
+        }
+        parts.push("HttpOnly".to_string());
+        parts.push("SameSite=Lax".to_string());
+        if let Some(age) = max_age {
+            parts.push(format!("Max-Age={}", age));
+        }
+        if https || !domain.is_empty() {
+            parts.push("Secure".to_string());
+        }
+        parts.join("; ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECRET: &str = "x-x-x-x-x-x-x-x-x-x-x-x-x-x-x-x";
+    const NOW: u64 = 1_800_000_000;
+
+    fn fam() -> FamilyLogin {
+        FamilyLogin::new(SECRET, ".example.com", true)
+    }
+
+    fn write(name: &str, text: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ft-family-{}-{}", std::process::id(), name));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("family.json");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn ids(list: &[Service]) -> Vec<&str> {
+        list.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    #[test]
+    fn missing_and_broken_file() {
+        let reg = Register::new("/no/such/family.json", "timelapse");
+        let v = reg.view();
+        assert_eq!(v.own, "timelapse");
+        assert!(v.services.is_empty());
+        for raw in ["", "kaputt", "{}", "null", "42", r#"{"services": 1}"#] {
+            assert!(parse_register(raw.as_bytes()).is_empty(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn valid_disabled_and_invalid_entries() {
+        let text = r#"[
+          {"id":"mosaik","name":"Immich Mosaik","url":"https://mosaik.example.com/","new_path":"/","enabled":true},
+          {"id":"collage","name":" Immich Collage ","url":"https://collage.example.com"},
+          {"id":"reels","name":"Immich Reels","url":"https://reels.example","enabled":false},
+          {"id":"smart","name":"Smart","url":"https://smart.example","enabled":"yes"},
+          {"id":"Bad","name":"x","url":"https://a.example"},
+          {"id":"-bad","name":"x","url":"https://a.example"},
+          {"id":"noname","name":" ","url":"https://a.example"},
+          {"id":"nourl","name":"x","url":"ftp://a.example"},
+          {"id":"slash","name":"x","url":"https:///a"},
+          {"id":"path","name":"x","url":"https://a.example","new_path":"//evil"},
+          {"id":"rel","name":"x","url":"https://a.example","new_path":"new"},
+          {"id":"nullpath","name":"x","url":"https://a.example","new_path":null},
+          "string",
+          {"id":"mosaik","name":"Doppelt","url":"https://dup.example"},
+          {"id":"timelapse","name":"Immich Face-Timelapse","url":"https://face-timelapse.example.com","new_path":"/"}
+        ]"#;
+        let list = parse_register(text.as_bytes());
+        assert_eq!(ids(&list), ["mosaik", "collage", "timelapse"]);
+        assert_eq!(
+            list[1],
+            Service {
+                id: "collage".into(),
+                name: "Immich Collage".into(),
+                url: "https://collage.example.com".into(),
+                new_path: "/".into()
+            }
+        );
+        assert_eq!(list[0].url, "https://mosaik.example.com");
+    }
+
+    #[test]
+    fn services_object_and_only_self() {
+        let path = write(
+            "obj",
+            r#"{"services":[{"id":"mosaik","name":"M","url":"https://m.example"},{"id":"timelapse","name":"T","url":"https://t.example"}]}"#,
+        );
+        let v = Register::new(&path, "timelapse").view();
+        assert_eq!(ids(&v.services), ["mosaik", "timelapse"]);
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["self"], "timelapse");
+        assert_eq!(json["services"][0]["new_path"], "/");
+
+        let path = write(
+            "self",
+            r#"[{"id":"timelapse","name":"T","url":"https://t.example"}]"#,
+        );
+        assert!(Register::new(&path, "timelapse").view().services.is_empty());
+    }
+
+    #[test]
+    fn example_like_the_brand_source() {
+        // Shape of docs/family.example.json in the brand source (Mosaik)
+        let text = r#"[
+          { "id": "mosaik", "name": "Immich Mosaik", "url": "https://mosaik.example.com", "new_path": "/", "enabled": true },
+          { "id": "collage", "name": "Immich Collage", "url": "https://collage.example.com", "new_path": "/", "enabled": true },
+          { "id": "timelapse", "name": "Immich Face-Timelapse", "url": "https://face-timelapse.example.com", "new_path": "/", "enabled": true },
+          { "id": "reels", "name": "Immich Reels", "url": "https://reels.example.com", "new_path": "/", "enabled": true },
+          { "id": "smart", "name": "Immich Smart Albums", "url": "https://smart.example.com", "new_path": "/", "enabled": true }
+        ]"#;
+        let list = parse_register(text.as_bytes());
+        assert_eq!(
+            ids(&list),
+            ["mosaik", "collage", "timelapse", "reels", "smart"]
+        );
+    }
+
+    #[test]
+    fn cookie_valid_and_format() {
+        let f = fam();
+        let value = f.make_value("roger", 30, NOW);
+        assert!(value.starts_with("v1.roger."));
+        // Another service with the same secret (no domain) accepts it
+        assert_eq!(
+            FamilyLogin::new(SECRET, "", true).user_from_value(&value, NOW),
+            Some("roger".into())
+        );
+        let odd = f.make_value("anna maria/ü", 1, NOW);
+        assert_eq!(f.user_from_value(&odd, NOW), Some("anna maria/ü".into()));
+
+        // Built by hand as documented: hmac-sha256 hex over everything before the last dot
+        let payload = format!("v1.roger.{}", NOW + 3600);
+        let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).unwrap();
+        mac.update(payload.as_bytes());
+        let sig: String = mac
+            .finalize()
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{:02x}", b))
+            .collect();
+        assert_eq!(
+            f.user_from_value(&format!("{}.{}", payload, sig), NOW),
+            Some("roger".into())
+        );
+        for bad in [
+            "",
+            "kaputt",
+            "v2.roger.1.abc",
+            "v1.roger.x.abc",
+            "v1..9999999999.abc",
+        ] {
+            assert_eq!(f.user_from_value(bad, NOW), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn same_value_as_mosaik() {
+        // Python: payload = "v1.roger.1800003600";
+        // hmac.new(b"x-x-x-x-x-x-x-x-x-x-x-x-x-x-x-x", payload.encode(), hashlib.sha256).hexdigest()
+        let v = fam().make_value("roger", 0, 1_800_003_600);
+        assert_eq!(
+            v,
+            "v1.roger.1800003600.e3c76ed8db9871fc70e5a92485129fcbba3b3e530b56506d05a1aa3b422995c5"
+        );
+        // URL quoting like urllib.parse.quote(user, safe="")
+        assert!(fam()
+            .make_value("a b/ü@x~-_", 1, NOW)
+            .starts_with("v1.a%20b%2F%C3%BC%40x~-_."));
+    }
+
+    #[test]
+    fn cookie_expired_and_tampered() {
+        let f = fam();
+        let value = f.make_value("roger", 1, NOW);
+        assert_eq!(f.user_from_value(&value, NOW + 86400), None);
+        assert_eq!(f.user_from_value(&value, NOW + 86399), Some("roger".into()));
+        let last = value.chars().last().unwrap();
+        let flipped = format!(
+            "{}{}",
+            &value[..value.len() - 1],
+            if last == '0' { '1' } else { '0' }
+        );
+        assert_eq!(f.user_from_value(&flipped, NOW), None);
+        assert_eq!(
+            FamilyLogin::new(&"y".repeat(40), "", true).user_from_value(&value, NOW),
+            None
+        );
+        let p: Vec<&str> = value.split('.').collect();
+        assert_eq!(
+            f.user_from_value(&format!("{}.anna.{}.{}", p[0], p[2], p[3]), NOW),
+            None
+        );
+        let longer: u64 = p[2].parse::<u64>().unwrap() + 999;
+        assert_eq!(
+            f.user_from_value(&format!("{}.{}.{}.{}", p[0], p[1], longer, p[3]), NOW),
+            None
+        );
+    }
+
+    #[test]
+    fn sso_off_or_short_secret() {
+        let value = fam().make_value("roger", 1, NOW);
+        let mut h = HeaderMap::new();
+        h.insert(
+            axum::http::header::COOKIE,
+            format!("a=1; {}={}", COOKIE, value).parse().unwrap(),
+        );
+        assert_eq!(fam().session_user(&h, NOW), Some("roger".into()));
+        assert_eq!(
+            FamilyLogin::new(SECRET, "", false).session_user(&h, NOW),
+            None
+        );
+        assert!(!FamilyLogin::new("", "", true).enabled);
+        assert!(!FamilyLogin::new("kurz", "", true).enabled);
+        assert!(!FamilyLogin::new("  fifteen-chars  ", "", true).enabled);
+    }
+
+    #[test]
+    fn cookie_header() {
+        let f = fam();
+        assert_eq!(
+            f.header("v", "face-timelapse.example.com", false, Some(100)),
+            "family_session=v; Path=/; Domain=.example.com; HttpOnly; SameSite=Lax; Max-Age=100; Secure"
+        );
+        assert_eq!(
+            f.header("v", "192.168.0.1:5000", false, None),
+            "family_session=v; Path=/; HttpOnly; SameSite=Lax"
+        );
+        assert!(!f
+            .header("v", "evilexample.com", true, None)
+            .contains("Domain"));
+        assert!(f
+            .header("v", "EXAMPLE.com:443", false, None)
+            .contains("Domain=.example.com"));
+    }
+}

@@ -5,7 +5,7 @@
   // facts as muted lines and small action buttons, the counting rule below.
   import { t, locale } from './i18n.svelte.js';
   import { formatFolderVersion } from '../utils.js';
-  import { shares, loadShares, updateShare, revokeShare, deleteExpiredShares, DURATIONS, formatDate, copyText } from './shares.svelte.js';
+  import { shares, loadShares, updateShare, setShareTitle, revokeShare, deleteExpiredShares, DURATIONS, TITLE_MAX, formatDate, copyText } from './shares.svelte.js';
 
   // folders: the output folders (for the timelapse's name); onopen(folder): open it in the history
   let { folders = [], onopen } = $props();
@@ -35,6 +35,25 @@
     const who = f.display_name ?? f.person ?? f.name;
     return f.version ? `${who} · ${formatFolderVersion(f.version)}` : who;
   }
+  // A link without a title shows the timelapse's name, as the share page does
+  function shownTitle(s) {
+    if (s.title) return s.title;
+    const f = folders.find((x) => x.name === s.folder);
+    const name = f ? (f.display_name ?? f.person) : null;
+    return name ? t('share.defaultTitle', { name }) : t('share.untitled');
+  }
+  // Title being edited: { token, text }
+  let editing = $state(null);
+  const startEdit = (s) => (editing = { token: s.token, text: shownTitle(s) });
+  function saveTitle() {
+    const { token, text } = editing;
+    editing = null;
+    run(() => setShareTitle(token, text));
+  }
+  function titleKey(e) {
+    if (e.key === 'Enter') saveTitle();
+    else if (e.key === 'Escape') editing = null;
+  }
   const videoUrl = (name) => `/output/${encodeURIComponent(name)}/${encodeURIComponent(name)}.mp4#t=1`;
   const dateTime = (iso) => `${formatDate(iso)}, ${new Date(iso).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })}`;
   function validity(s) {
@@ -58,7 +77,7 @@
     busy = false;
   }
   const remove = (s) => {
-    if (confirm(t('shares.confirmOne', { name: s.title || folderLabel(s.folder) }))) run(() => revokeShare(s.token));
+    if (confirm(t('shares.confirmOne', { name: shownTitle(s) }))) run(() => revokeShare(s.token));
   };
   const removeExpired = () => {
     if (confirm(t('shares.confirmExpired', { n: nExpired }))) run(deleteExpiredShares);
@@ -106,7 +125,16 @@
       <div class="shareRow" class:expired={gone}>
         <video src={videoUrl(s.folder)} preload="metadata" muted playsinline aria-hidden="true" tabindex="-1"></video>
         <div class="shareMain">
-          <strong>{s.title || t('share.untitled')}</strong>
+          {#if editing?.token === s.token}
+            <div class="titleEdit">
+              <!-- svelte-ignore a11y_autofocus -->
+              <input type="text" maxlength={TITLE_MAX} aria-label={t('share.titleLabel')} bind:value={editing.text} onkeydown={titleKey} autofocus />
+              <button type="button" class="primary" disabled={busy} onclick={saveTitle}>{t('shares.saveTitle')}</button>
+              <button type="button" onclick={() => (editing = null)}>{t('common.cancel')}</button>
+            </div>
+          {:else}
+            <strong>{shownTitle(s)}</strong>
+          {/if}
           <span class="shareFacts"
             ><button type="button" class="ftLink" title={t('shares.openFt')} onclick={() => onopen(s.folder)}>{folderLabel(s.folder)}</button>
             · {t('shares.created', { date: formatDate(s.created_at) })}</span
@@ -122,6 +150,7 @@
               <option value="">{t('shares.changeValidity')}</option>
               {#each DURATIONS as d (d)}<option value={String(d)}>{durLabel(d)}</option>{/each}
             </select>
+            <button type="button" disabled={busy || !!editing} onclick={() => startEdit(s)}>{t('shares.editTitle')}</button>
             <button type="button" disabled={busy} onclick={() => remove(s)}>{t('common.delete')}</button>
           </div>
         </div>
@@ -146,6 +175,9 @@
   .shareActions button, .shareActions select { width: auto; margin: 0; padding: 3px 8px; font-size: 13px; }
   .shareRow.expired > video, .shareRow.expired strong, .shareRow.expired .shareFacts { opacity: 0.55; }
   /* FT only: the timelapse's name opens it in the history */
+  .titleEdit { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .titleEdit input { flex: 1; min-width: 160px; margin: 0; }
+  .titleEdit button { width: auto; margin: 0; padding: 3px 8px; font-size: 13px; }
   .ftLink { padding: 0; border: 0; background: none; color: var(--accent); font-size: inherit; cursor: pointer; overflow-wrap: anywhere; }
   .ftLink:hover { text-decoration: underline; }
 </style>

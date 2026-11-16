@@ -35,6 +35,7 @@
   import HistoryPane from './HistoryPane.svelte';
   import HistoryDetail from './HistoryDetail.svelte';
   import ReviewPane from './ReviewPane.svelte';
+  import FamilyPane from './FamilyPane.svelte';
   import { toPayload, FILTERS, CODECS, POSITIONS, frameSize, formatDuration } from './config.js';
   import { sanitizeFolderName, formatFolderVersion } from '../utils.js';
   import { handleError, showErrorAlert } from '../errorHandler.js';
@@ -53,7 +54,7 @@
     },
   }));
   const paneTitle = (k) =>
-    k === 'history' ? t('history.title') : k === 'shares' ? t('shares.title') : k === 'about' ? t('about.title') : k === 'settings' ? t('settings.title') : (STEPS.find((s) => s.pane === k)?.label ?? '');
+    k === 'history' ? t('history.title') : k === 'family' ? t('family.title') : k === 'shares' ? t('shares.title') : k === 'about' ? t('about.title') : k === 'settings' ? t('settings.title') : (STEPS.find((s) => s.pane === k)?.label ?? '');
   const pane2Title = (k) =>
     ({ adv: t('adv.title'), changelog: t('changelog.title'), music: t('music.title'), date: t('date.title'), pick: t('pick.title.' + titleWhich) })[k] ??
     FILTERS.find((f) => 'f:' + f.key === k)?.title ??
@@ -171,6 +172,16 @@
     pane = 'history';
     if (outputFolders.some((f) => f.name === name)) histDetail = name;
   }
+  // `/?open=<folder>` (e.g. from the link list in Smart Albums) opens that
+  // timelapse in the history once the folders are loaded
+  let openParam = new URLSearchParams(location.search).get('open');
+  $effect(() => {
+    if (!openParam || !outputFolders.length) return;
+    const name = openParam;
+    openParam = null;
+    history.replaceState(null, '', location.pathname + location.hash);
+    openFromShares(name);
+  });
   function openHistDetail(name) {
     const same = histDetail === name;
     closeRightOf('pane');
@@ -246,8 +257,9 @@
   let fit = $derived.by(() => {
     const ids = stack.map((p) => p.id);
     const leftW = Math.round(Math.min(380, Math.max(300, pageW * 0.32)));
-    const width = { left: leftW, pane: 520, pane2: 480, right: 640, album: 560, share: 480, hist: 480, histVideo: 640, histPhotos: 640, review: 640 };
-    const track = { left: `${leftW}px`, pane: 'minmax(0,520px)', pane2: 'minmax(0,480px)', right: 'minmax(0,1fr)', album: 'minmax(0,1fr)', share: 'minmax(0,480px)', hist: 'minmax(0,480px)', histVideo: 'minmax(0,1fr)', histPhotos: 'minmax(0,1fr)', review: 'minmax(0,1fr)' };
+    const family = pane === 'family'; // the family panel is narrow, as in Mosaik
+    const width = { left: leftW, pane: family ? 300 : 520, pane2: 480, right: 640, album: 560, share: 480, hist: 480, histVideo: 640, histPhotos: 640, review: 640 };
+    const track = { left: `${leftW}px`, pane: family ? '300px' : 'minmax(0,520px)', pane2: 'minmax(0,480px)', right: 'minmax(0,1fr)', album: 'minmax(0,1fr)', share: 'minmax(0,480px)', hist: 'minmax(0,480px)', histVideo: 'minmax(0,1fr)', histPhotos: 'minmax(0,1fr)', review: 'minmax(0,1fr)' };
     let used = 40 + width[ids.at(-1)];
     let first = ids.length - 1;
     while (first > 0 && used + 16 + width[ids[first - 1]] <= pageW) {
@@ -519,6 +531,7 @@
         if (finished && wasActive) {
           loadOutputFolders();
           resultStamp = Date.now();
+          if (data.status === JOB_STATUS.completed && !data.awaiting_review) rememberResult(completedFolderName, editState());
         }
       } catch (e) {
         console.error('Failed to parse WebSocket message:', e);
@@ -566,6 +579,21 @@
     }
   }
   onMount(checkConnection);
+
+  // ---------- Family switcher (Mosaik decision 21) ----------
+  // GET /api/family: the active services from family.json and the own id. With
+  // other services the first box asks "What would you like to create today?";
+  // without them it stays as before (a question with one answer is none).
+  let family = $state({ self: null, services: [] });
+  let familyOthers = $derived(family.services.length > 0);
+  onMount(async () => {
+    try {
+      const data = await getJson('/api/family');
+      family = { self: data?.self ?? null, services: Array.isArray(data?.services) ? data.services : [] };
+    } catch {
+      family = { self: null, services: [] };
+    }
+  });
   onMount(loadShares);
 
   function handleConnectionChange(data) {
@@ -622,6 +650,7 @@
       });
       const data = await res.json();
       historyFolder = null;
+      rememberResult(null);
       if (res.ok && data.success) {
         jobStatus = JOB_STATUS.running;
         progress = { status: JOB_STATUS.running, completed: 0, total: 0, message: t('create.starting') };
@@ -703,7 +732,32 @@
     pane = 'create';
     await tick();
     if (opened && config) editBase = editState();
+    rememberResult(opened, editBase);
   }
+
+  // Step 10 keeps its timelapse over a reload: a page loaded after a run (or
+  // after a restart) sees the job as idle and would lock the result again.
+  // The timelapse comes back as opened, with the state it was made from, so a
+  // change of settings still shows "settings changed".
+  function rememberResult(folder, base = null) {
+    writeJson(STORAGE_KEYS.guidedResult, folder ? { folder, base, dateFrom, dateTo } : null);
+  }
+  let storedResult = readJson(STORAGE_KEYS.guidedResult, null);
+  $effect(() => {
+    if (!storedResult || !config || !outputFolders.length || jobActive) return;
+    const stored = storedResult;
+    storedResult = null;
+    if (resultFolder) return;
+    if (outputFolders.some((f) => f.name === stored.folder && f.has_video)) {
+      // The period is not kept elsewhere; the rest of the state is
+      if (!dateFrom && !dateTo) {
+        dateFrom = stored.dateFrom ?? '';
+        dateTo = stored.dateTo ?? '';
+      }
+      historyFolder = stored.folder;
+      editBase = stored.base ?? null;
+    } else rememberResult(null);
+  });
 
   // Only the settings of an earlier run (filters, format, video, music, intro
   // and outro); person, sources and period stay as they are.
@@ -722,7 +776,10 @@
       jobStatus = JOB_STATUS.idle;
       progress = { completed: 0, total: 0, message: '' };
     }
-    if (historyFolder && (name === null || name === historyFolder)) historyFolder = null;
+    if (historyFolder && (name === null || name === historyFolder)) {
+      historyFolder = null;
+      rememberResult(null);
+    }
     if (histDetail && (name === null || name === histDetail)) closeRightOf('pane');
     loadOutputFolders();
   }
@@ -747,6 +804,7 @@
     }
     closeRightOf('left');
     historyFolder = null;
+    rememberResult(null);
     if (!busy && jobStatus !== JOB_STATUS.idle) {
       jobStatus = JOB_STATUS.idle;
       progress = { completed: 0, total: 0, message: '' };
@@ -898,7 +956,13 @@
             <button type="button" onclick={() => onswitch('classic')} aria-pressed="false">{t('view.classic')}</button>
             <button type="button" class="on" aria-pressed="true">{t('view.guided')}</button>
           </div>
-          <div class="btnRow mt"><button type="button" disabled={busy} title={busy ? t('job.newBusy') : null} onclick={newTimelapse}>{t('view.new')}</button></div>
+          {#if familyOthers}<p class="familyAsk mt">{t('family.ask')}</p>{/if}
+          <div class="btnRow" class:mt={!familyOthers}>
+            <button type="button" class:primary={familyOthers} disabled={busy} title={busy ? t('job.newBusy') : null} onclick={newTimelapse}>{t('view.new')}</button>
+            {#if familyOthers}
+              <button type="button" class="familyBtn" class:on={pane === 'family'} title={t('family.openTitle')} onclick={() => openPane('family')}>{t('family.open')}</button>
+            {/if}
+          </div>
           {#if configError}<p class="err mt">{configError}</p>{/if}
           {#if saveText}<p class="mt" class:muted={!saveFailed} class:err={saveFailed}>{saveText}</p>{/if}
         </section>
@@ -1104,7 +1168,9 @@
       <!-- Level 1: the panel of a step -->
       {#if pane}
         <Pane title={paneTitle(pane)} level={1} offLeft={off('pane')} nav={stepNav(pane)} onclose={() => closeRightOf('left')}>
-          {#if pane === 'about'}
+          {#if pane === 'family'}
+            <FamilyPane {family} />
+          {:else if pane === 'about'}
             <AboutPane {immich} onretry={checkConnection} changelogOpen={pane2 === 'changelog'} onchangelog={() => openPane2('changelog')} />
           {:else if pane === 'settings'}
             {#if config}<SettingsPane bind:config />{:else}<p class="muted">{t('common.loading')}</p>{/if}

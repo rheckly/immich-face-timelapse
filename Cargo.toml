@@ -1,8 +1,8 @@
 [package]
 name = "immich-face-timelapse"
-version = "1.0.5"
+version = "1.0.12"
 edition = "2021"
-description = "Immich Face-Timelapse: create face timelapses from Immich using face recognition and alignment"
+description = "Face-Timelapse: create face timelapses from Immich using face recognition and alignment"
 license = "MIT"
 repository = "https://github.com/rheckly/immich-face-timelapse"
 

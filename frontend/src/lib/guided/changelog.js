@@ -11,6 +11,60 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.12',
+    released: false,
+    changes: [
+      { type: 'CHG', de: `Einheitlicher Name «Face-Timelapse» ohne «Immich»: Die Seite «Link nicht gefunden» zeigt in Kleinzeile und Tab-Titel «Face-Timelapse» statt «Timelapse-Share»; README und Programmbeschreibung angepasst.`, en: `One name "Face-Timelapse" without "Immich": the "link not found" page shows "Face-Timelapse" instead of "Timelapse-Share" in its small heading and tab title; README and program description adjusted.` },
+    ],
+  },
+  {
+    version: '1.0.11',
+    released: false,
+    changes: [
+      { type: 'CHG', de: `Statistik getrennt: Die öffentlichen Freigabeseiten zählen neu in einer eigenen Umami-Website (Umgebungsvariable UMAMI_LINKS_ID, Tag «face-timelapse»), die App weiter in UMAMI_WEBSITE_ID. Ohne die jeweilige ID wird dieser Teil nicht gezählt.`, en: `Statistics split: the public share pages now count in their own Umami website (environment variable UMAMI_LINKS_ID, tag "face-timelapse"), the app still in UMAMI_WEBSITE_ID. Without the respective id that part is not counted.` },
+    ],
+  },
+  {
+    version: '1.0.10',
+    released: false,
+    changes: [
+      { type: 'CHG', de: `Freigabelinks haben eine einheitliche Form: <öffentliche Adresse>/<Code>/, z. B. https://links.example.com/face-timelapses/<Code>/. Ohne Pfad in der Adresse gilt /face-timelapses. Links der alten Form …/s/<Code> gelten nicht mehr und zeigen «Dieser Link gilt nicht (mehr)».`, en: `Share links have one form: <public address>/<code>/, e.g. https://links.example.com/face-timelapses/<code>/. An address without a path gets /face-timelapses. Links of the old form …/s/<code> no longer work and show "link not valid".` },
+      { type: 'NEW', de: `Öffentliche Adresse als Vorgabe aus dem Stack: Die Variable SHARE_PUBLIC_URL (mit Pfad) füllt das Feld unter Einstellungen vor. Ein dort gespeicherter Wert ersetzt sie, ein leeres Feld stellt sie wieder her.`, en: `Public address as default from the stack: the variable SHARE_PUBLIC_URL (with path) prefills the field under Settings. A value saved there replaces it, an empty field restores it.` },
+      { type: 'NEW', de: `Linkliste für Immich Smart Albums: GET /api/internal/shares liefert alle Freigabelinks mit Titel, Link, Person, Gültigkeit, Aufrufen und Vorschaubild, geschützt mit dem Schlüssel SHARES_API_KEY aus dem Stack. Die Adresse /?open=<Ordner> öffnet einen Zeitraffer direkt im Verlauf.`, en: `Link list for Immich Smart Albums: GET /api/internal/shares returns all share links with title, link, person, validity, views and preview image, protected by the key SHARES_API_KEY from the stack. The address /?open=<folder> opens a timelapse directly in the history.` },
+      { type: 'CHG', de: `robots.txt der Freigabe erlaubt nur noch den Linkbereich, Umami zählt Freigabeseiten unter dem Pfad der Links.`, en: `The share robots.txt only allows the links area; Umami counts share pages under the links path.` },
+    ],
+  },
+  {
+    version: '1.0.9',
+    released: false,
+    changes: [
+      { type: 'NEW', de: `Titel von Freigabelinks nachträglich ändern: In der Übersicht «Geteilte Zeitraffer» hat jeder Link «Titel ändern». Der Titel steht auf der Freigabeseite als Überschrift, im Browser-Tab und in der Linkvorschau (og:title, neu auch twitter:title).`, en: `Change the title of a share link later: in the overview "Shared timelapses" each link has "Change title". The title is the heading of the share page, the browser tab and the link preview (og:title, now also twitter:title).` },
+      { type: 'CHG', de: `Links ohne Titel zeigen den Namen des Zeitraffers («Zeitraffer – Name») statt nur «Zeitraffer», auf der Seite wie in der Übersicht. Titel sind auf 120 Zeichen begrenzt.`, en: `Links without a title show the timelapse's name ("Timelapse – name") instead of just "Timelapse", on the page and in the overview. Titles are limited to 120 characters.` },
+    ],
+  },
+  {
+    version: '1.0.8',
+    released: false,
+    changes: [
+      { type: 'FIX', de: `Schritt 10 «Ergebnis» bleibt nach dem Neuladen der Seite (oder einem Neustart) offen: Der zuletzt erstellte oder geöffnete Zeitraffer kommt samt Zeitraum zurück und lässt sich ansehen und teilen, ohne ihn nochmals zu erstellen.`, en: `Step 10 "Result" stays open after reloading the page (or a restart): the timelapse last created or opened comes back with its period and can be watched and shared without creating it again.` },
+    ],
+  },
+  {
+    version: '1.0.7',
+    released: false,
+    changes: [
+      { type: 'NEW', de: `Freigabelinks auch unter einem Pfad: Steht unter Einstellungen eine öffentliche Adresse mit Pfad (z. B. https://links.example.com/face-timelapses), lauten die Links …/face-timelapses/s/<Code> und funktionieren auf einem Link-Host, den sich mehrere Immich-Dienste teilen. Links ohne Pfad (/s/<Code>) gehen weiter.`, en: `Share links also below a path: if the public address under Settings has a path (e.g. https://links.example.com/face-timelapses), links read …/face-timelapses/s/<code> and work on a links host shared by several Immich services. Links without a path (/s/<code>) keep working.` },
+    ],
+  },
+  {
+    version: '1.0.6',
+    released: false,
+    changes: [
+      { type: 'NEW', de: `Familien-Umschalter wie bei Mosaik: Die erste Box fragt «Was möchtest du heute erstellen?» mit [Neuer Zeitraffer] und [Etwas anderes]; letzteres öffnet das Panel «Andere Dienste» mit den übrigen Immich-Diensten, ein Klick öffnet dort ein neues Projekt. Die Dienste stehen in einer gemeinsamen Datei family.json (Pfad FAMILY_FILE, Standard /family/family.json); ohne andere Dienste bleibt die Box wie bisher.`, en: `Family switcher as in Mosaik: the first box asks "What would you like to create today?" with [New timelapse] and [Something else]; the latter opens the "Other services" panel with the other Immich services, and a click starts a new project there. The services are listed in a shared family.json file (path FAMILY_FILE, default /family/family.json); without other services the box stays as before.` },
+      { type: 'NEW', de: `Familien-Login: Mit FAMILY_SECRET (gleich in allen Diensten) setzt der Login zusätzlich ein gemeinsames Cookie, das auch die anderen Immich-Dienste unter FAMILY_COOKIE_DOMAIN anerkennen; einmal anmelden genügt. Gilt nur mit eigenem Login (LOGIN_PASSWORD); mit FAMILY_SSO=off abschaltbar. Abmelden meldet überall ab.`, en: `Family login: with FAMILY_SECRET (the same in all services) the login also sets a shared cookie that the other Immich services under FAMILY_COOKIE_DOMAIN accept; signing in once is enough. Only with the app's own login (LOGIN_PASSWORD); FAMILY_SSO=off turns it off. Signing out signs out everywhere.` },
+    ],
+  },
+  {
     version: '1.0.5',
     released: false,
     changes: [

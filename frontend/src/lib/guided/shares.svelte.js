@@ -5,7 +5,7 @@
 import { API } from '../constants.js';
 import { i18n } from './i18n.svelte.js';
 
-export const shares = $state({ loaded: false, error: '', public_url: '', share_port: 5001, list: [] });
+export const shares = $state({ loaded: false, error: '', public_url: '', default_url: '', own_url: false, share_port: 5001, list: [] });
 
 async function call(url, method = 'GET', body) {
   const res = await fetch(url, {
@@ -21,6 +21,8 @@ export async function loadShares() {
   try {
     const data = await call(API.shares);
     shares.public_url = data.public_url;
+    shares.default_url = data.default_url ?? '';
+    shares.own_url = !!data.own_url;
     shares.share_port = data.share_port;
     shares.list = data.shares;
     shares.error = '';
@@ -44,6 +46,15 @@ export async function createShare(folder, title, days, download = false, photos 
 
 export async function updateShare(token, title, days) {
   const s = await call(`${API.shares}/${token}`, 'PATCH', { title, days });
+  shares.list = shares.list.map((x) => (x.token === token ? s : x));
+}
+
+/** Longest title of a link (as TITLE_MAX in src/web/shares.rs). */
+export const TITLE_MAX = 120;
+
+/** Change the title of a link; validity and downloads stay. */
+export async function setShareTitle(token, title) {
+  const s = await call(`${API.shares}/${token}`, 'PATCH', { title });
   shares.list = shares.list.map((x) => (x.token === token ? s : x));
 }
 

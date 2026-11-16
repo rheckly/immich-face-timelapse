@@ -8,9 +8,18 @@
 //! - [`api_routes`] on the main (internal) port: list, create, change,
 //!   revoke, and remove all expired links.
 //! - [`public_router`] on a separate port, meant to be published on the
-//!   internet: serves only `/s/<token>` (a page with player and link
-//!   preview), its video and its poster image, and - when the link allows
-//!   it - the edited photos as ZIP. Nothing else is reachable.
+//!   internet: serves only `/<prefix>/<token>/` (a page with player and
+//!   link preview), its video and its poster image, and - when the link
+//!   allows it - the edited photos as ZIP. Nothing else is reachable.
+//!
+//! Public address: the value saved in the settings wins; without one the
+//! stack variable `SHARE_PUBLIC_URL` applies (full URL, path included). The
+//! path of the address is the prefix of the links, `/face-timelapses` when
+//! the address has none.
+//!
+//! Smart Albums reads all links via `GET /api/internal/shares` on the main
+//! port (never the share port), protected by the stack variable
+//! `SHARES_API_KEY` (see [`internal_shares`]).
 //!
 //! Views: each share counts how often its page was opened (`views`,
 //! `last_viewed_at`). Only the HTML page counts (no video, poster or range
@@ -48,6 +57,20 @@ const POSTER_NAME: &str = "share-poster.jpg";
 const PHOTOS_ZIP: &str = "share-photos.zip";
 /// One ZIP is made at a time.
 static ZIP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Longest title of a link, in characters (more is cut off).
+pub const TITLE_MAX: usize = 120;
+
+/// A title as stored: trimmed and at most [`TITLE_MAX`] characters.
+fn clean_title(title: &str) -> String {
+    title
+        .trim()
+        .chars()
+        .take(TITLE_MAX)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
 
 /// Serializes reads and writes of the share file.
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -126,6 +149,109 @@ fn new_token() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
+/// Path prefix of the links when the public address has no path.
+pub const DEFAULT_PREFIX: &str = "/face-timelapses";
+
+/// Stack variable with the default public address.
+const ENV_PUBLIC_URL: &str = "SHARE_PUBLIC_URL";
+
+/// Path of a share link: `/<prefix>/<token>/`.
+#[derive(Deserialize)]
+struct SharePath {
+    prefix: String,
+    token: String,
+}
+
+impl SharePath {
+    /// `"/<prefix>"` when it is the prefix of the public address, else `None`
+    /// (old `/s/<token>` links land here too and get the "not valid" page).
+    async fn root(&self) -> Option<String> {
+        let root = format!("/{}", self.prefix);
+        (root == current_prefix().await).then_some(root)
+    }
+}
+
+/// `SHARE_PUBLIC_URL` normalized; `""` when unset or invalid.
+fn env_public_url() -> String {
+    std::env::var(ENV_PUBLIC_URL)
+        .ok()
+        .and_then(|v| normalize_url(&v).ok())
+        .unwrap_or_default()
+}
+
+/// Address in use: the saved one, else the stack default.
+fn effective_url(saved: &str, env: &str) -> String {
+    if saved.is_empty() { env } else { saved }.to_string()
+}
+
+/// Path part of an address (`""` without one).
+fn url_path(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.find('/').map_or("", |i| &rest[i..])
+}
+
+/// Prefix of the links for this address: its path, else [`DEFAULT_PREFIX`].
+fn prefix_of(url: &str) -> String {
+    match url_path(url) {
+        "" => DEFAULT_PREFIX.to_string(),
+        p => p.to_string(),
+    }
+}
+
+/// Start of every link: the address, with [`DEFAULT_PREFIX`] when it has no path.
+fn link_base(url: &str) -> String {
+    if url_path(url).is_empty() {
+        format!("{url}{DEFAULT_PREFIX}")
+    } else {
+        url.to_string()
+    }
+}
+
+/// Prefix of the links right now (saved address, else stack default).
+async fn current_prefix() -> String {
+    let saved = load().await.public_url;
+    prefix_of(&effective_url(&saved, &env_public_url()))
+}
+
+/// Logs at start which public address applies and where it comes from.
+pub fn log_public_url() {
+    let raw = std::env::var(ENV_PUBLIC_URL).unwrap_or_default();
+    let env = match normalize_url(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("{ENV_PUBLIC_URL} ignored ({e}): {raw}");
+            String::new()
+        }
+    };
+    let saved = std::fs::read_to_string(store_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<ShareStore>(&t).ok())
+        .map(|s| s.public_url)
+        .unwrap_or_default();
+    let url = effective_url(&saved, &env);
+    let source = if !saved.is_empty() {
+        "settings"
+    } else if !env.is_empty() {
+        ENV_PUBLIC_URL
+    } else {
+        "not set"
+    };
+    let shown = if url.is_empty() {
+        prefix_of("")
+    } else {
+        link_base(&url)
+    };
+    tracing::info!("Share links: {shown}/<code>/ (address from {source})");
+}
+
+/// Path prefix of a shared links host: lowercase letters, digits and `-`.
+fn valid_prefix(p: &str) -> bool {
+    !p.is_empty()
+        && p.len() <= 32
+        && p.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 fn valid_token(token: &str) -> bool {
     token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -149,6 +275,11 @@ fn normalize_url(url: &str) -> Result<String, String> {
         .any(|c| c.is_whitespace() || c == '"' || c == '<' || c == '>')
     {
         return Err("Ungültige Adresse".into());
+    }
+    // At most one path segment: the prefix of the links
+    let path = url_path(&url);
+    if !path.is_empty() && !valid_prefix(&path[1..]) {
+        return Err("Nach der Adresse darf höchstens ein Pfad folgen, aus Kleinbuchstaben, Ziffern und -, z. B. /face-timelapses".into());
     }
     Ok(url)
 }
@@ -188,13 +319,19 @@ pub struct ShareInfo {
 
 #[derive(Serialize)]
 pub struct SharesResponse {
+    /// Address in use (saved, else stack default).
     pub public_url: String,
+    /// Stack default from `SHARE_PUBLIC_URL`, `""` without one.
+    pub default_url: String,
+    /// A value saved in the settings overrides the stack default.
+    pub own_url: bool,
     pub share_port: u16,
     pub shares: Vec<ShareInfo>,
 }
 
 fn info(share: Share, public_url: &str) -> ShareInfo {
-    let url = (!public_url.is_empty()).then(|| format!("{public_url}/s/{}", share.token));
+    let url =
+        (!public_url.is_empty()).then(|| format!("{}/{}/", link_base(public_url), share.token));
     let expired = share.is_expired(Utc::now());
     ShareInfo {
         share,
@@ -234,6 +371,146 @@ pub fn api_routes() -> Router<AppState> {
             "/api/shares/{token}",
             patch(update_share).delete(delete_share),
         )
+        .route("/api/internal/shares", get(internal_shares))
+}
+
+/// Stack variable with the key of the link list for Smart Albums.
+const ENV_SHARES_API_KEY: &str = "SHARES_API_KEY";
+
+/// What the key check of the link list says.
+#[derive(Debug, PartialEq)]
+enum KeyCheck {
+    /// No key set: the list does not exist (404).
+    Off,
+    /// Missing or wrong key (401).
+    Refused,
+    Ok,
+}
+
+/// `Authorization: Bearer <key>` against the configured key, in constant time.
+fn check_key(configured: &str, headers: &HeaderMap) -> KeyCheck {
+    use subtle::ConstantTimeEq;
+    let configured = configured.trim();
+    if configured.is_empty() {
+        return KeyCheck::Off;
+    }
+    let given = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .unwrap_or("");
+    if bool::from(given.as_bytes().ct_eq(configured.as_bytes())) {
+        KeyCheck::Ok
+    } else {
+        KeyCheck::Refused
+    }
+}
+
+/// One link in the list for Smart Albums (docs/shares-api.md there).
+#[derive(Serialize, Debug, PartialEq)]
+struct ListedShare {
+    id: String,
+    title: String,
+    url: Option<String>,
+    item: String,
+    person: Option<String>,
+    created: DateTime<Utc>,
+    expires: Option<DateTime<Utc>>,
+    protected: bool,
+    views: Option<u64>,
+    preview: Option<String>,
+    open: String,
+}
+
+/// Name of the timelapse: person (or folder name) and the version stamp.
+fn item_name(person: Option<&str>, folder: &str) -> String {
+    let (base, stamp) = crate::utils::split_folder_version(folder);
+    let name = person
+        .map(str::to_string)
+        .unwrap_or_else(|| base.replace('_', " ").trim().to_string());
+    match stamp {
+        // 2026-11-12_1430 → 2026-11-12 14:30 (as the app shows the version)
+        Some(s) if s.len() >= 15 => format!("{name} · {} {}:{}", &s[..10], &s[11..13], &s[13..15]),
+        Some(s) => format!("{name} · {s}"),
+        None => name,
+    }
+}
+
+fn listed(share: &Share, person: Option<String>, public_url: &str, app_url: &str) -> ListedShare {
+    let url = info(share.clone(), public_url).url;
+    let title = if share.title.is_empty() {
+        fallback_title(person.clone(), &share.folder)
+    } else {
+        share.title.clone()
+    };
+    ListedShare {
+        id: share.token.clone(),
+        title,
+        preview: url.as_ref().map(|u| format!("{u}poster.jpg")),
+        url,
+        item: item_name(person.as_deref(), &share.folder),
+        person,
+        created: share.created_at,
+        expires: share.expires_at,
+        protected: false,
+        views: Some(share.views),
+        open: format!("{app_url}/?open={}", urlencoding::encode(&share.folder)),
+    }
+}
+
+/// `GET /api/internal/shares`: all links (expired ones too, newest first)
+/// for the overview "Shared Links" in Smart Albums. Needs
+/// `Authorization: Bearer <SHARES_API_KEY>` instead of a login; without the
+/// variable the list does not exist.
+async fn internal_shares(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let key = std::env::var(ENV_SHARES_API_KEY).unwrap_or_default();
+    match check_key(&key, &headers) {
+        KeyCheck::Off => return StatusCode::NOT_FOUND.into_response(),
+        KeyCheck::Refused => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "unauthorized" })),
+            )
+                .into_response()
+        }
+        KeyCheck::Ok => {}
+    }
+    let register = crate::web::family::Register::from_env();
+    let app_url = register.own_url().unwrap_or_else(|| origin(&headers));
+    let output_dir = state.config.read().await.output_dir.clone();
+    let store = {
+        let _guard = LOCK.lock().await;
+        load().await
+    };
+    let public_url = effective_url(&store.public_url, &env_public_url());
+    let mut list = Vec::with_capacity(store.shares.len());
+    for s in &store.shares {
+        let folder = output_dir.join(&s.folder);
+        if validate_path_component(&s.folder, "folder name").is_err()
+            || tokio::fs::metadata(video_path(&output_dir, &s.folder))
+                .await
+                .is_err()
+        {
+            continue; // video gone: the link no longer works
+        }
+        let person = crate::run_info::read(&folder)
+            .await
+            .as_ref()
+            .and_then(|r| r.get("person_name"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
+        list.push(listed(s, person, &public_url, &app_url));
+    }
+    list.sort_by_key(|s| std::cmp::Reverse(s.created));
+    Json(serde_json::json!({
+        "source": register.own_id,
+        "version": crate::web::VersionInfo::current().version,
+        "shares": list,
+    }))
+    .into_response()
 }
 
 /// All shares, expired ones included (marked `expired`, so they can be
@@ -258,14 +535,17 @@ async fn list_shares(
     if store.shares.len() != before {
         save(&store).await?;
     }
-    let public_url = store.public_url.clone();
+    let default_url = env_public_url();
+    let public_url = effective_url(&store.public_url, &default_url);
     Ok(Json(SharesResponse {
         shares: store
             .shares
             .into_iter()
             .map(|s| info(s, &public_url))
             .collect(),
+        own_url: !store.public_url.is_empty(),
         public_url,
+        default_url,
         share_port: share_port(),
     }))
 }
@@ -283,7 +563,11 @@ async fn update_settings(
     let mut store = load().await;
     store.public_url = url.clone();
     save(&store).await?;
-    Ok(Json(serde_json::json!({ "public_url": url })))
+    // Empty = back to the stack default
+    let public_url = effective_url(&url, &env_public_url());
+    Ok(Json(
+        serde_json::json!({ "public_url": public_url, "own_url": !url.is_empty() }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -319,7 +603,7 @@ async fn create_share(
     let share = Share {
         token: new_token(),
         folder: req.folder,
-        title: req.title.trim().chars().take(200).collect(),
+        title: clean_title(&req.title),
         created_at: now,
         expires_at: expiry(req.days, now)?,
         download: req.download,
@@ -332,7 +616,8 @@ async fn create_share(
     store.shares.push(share.clone());
     save(&store).await?;
     tracing::info!("Shared {} until {:?}", share.folder, share.expires_at);
-    Ok(Json(info(share, &store.public_url)))
+    let public_url = effective_url(&store.public_url, &env_public_url());
+    Ok(Json(info(share, &public_url)))
 }
 
 #[derive(Deserialize)]
@@ -376,11 +661,12 @@ async fn update_share(
         share.photos = p;
     }
     if let Some(title) = req.title {
-        share.title = title.trim().chars().take(200).collect();
+        share.title = clean_title(&title);
     }
     let share = share.clone();
     save(&store).await?;
-    Ok(Json(info(share, &store.public_url)))
+    let public_url = effective_url(&store.public_url, &env_public_url());
+    Ok(Json(info(share, &public_url)))
 }
 
 async fn delete_share(Path(token): Path<String>) -> Result<StatusCode, (StatusCode, String)> {
@@ -524,22 +810,21 @@ async fn record_view(token: &str, method: &Method, headers: &HeaderMap, peer: Op
 /// Router for the public port: only shared links, nothing else.
 pub fn public_router(state: AppState) -> Router {
     Router::new()
-        .route("/s/{token}", get(share_page))
-        .route("/s/{token}/video.mp4", get(share_video))
-        .route("/s/{token}/poster.jpg", get(share_poster))
-        .route("/s/{token}/photos.zip", get(share_photos))
+        // `/<prefix>/<token>/`, the prefix being the path of the public
+        // address (a links host shared by several apps). Old `/s/<token>`
+        // links are gone: they get the "not valid" page.
+        .route("/{prefix}/{token}", get(share_page))
+        .route("/{prefix}/{token}/", get(share_page))
+        .route("/{prefix}/{token}/video.mp4", get(share_video))
+        .route("/{prefix}/{token}/poster.jpg", get(share_poster))
+        .route("/{prefix}/{token}/photos.zip", get(share_photos))
         .route("/favicon.svg", get(crate::web::auth::favicon))
+        .route("/{prefix}/favicon.svg", get(crate::web::auth::favicon))
         .route(
             "/robots.txt",
-            get(|| async { "User-agent: *\nDisallow: /\n" }),
+            get(|| async { robots_txt(&current_prefix().await) }),
         )
-        .fallback(|| async {
-            message_page(
-                StatusCode::NOT_FOUND,
-                "Hier liegt kein Zeitraffer",
-                &["Diese Adresse allein zeigt nichts an. Öffne den ganzen Link, den du bekommen hast. Er sieht etwa so aus: …/s/ und dann eine lange Folge von Buchstaben und Zahlen."],
-            )
-        })
+        .fallback(|| async { nothing_here(&current_prefix().await) })
         .layer(SetResponseHeaderLayer::overriding(
             header::HeaderName::from_static("x-robots-tag"),
             HeaderValue::from_static("noindex, nofollow"),
@@ -549,6 +834,24 @@ pub fn public_router(state: AppState) -> Router {
             HeaderValue::from_static("no-referrer"),
         ))
         .with_state(state)
+}
+
+/// Crawlers may see the links area only (the pages say noindex anyway).
+fn robots_txt(prefix: &str) -> String {
+    format!("User-agent: *\nAllow: {prefix}/\nDisallow: /\n")
+}
+
+/// Any other address of the public port.
+fn nothing_here(prefix: &str) -> Response {
+    let example = format!(
+        "Diese Adresse allein zeigt nichts an. Öffne den ganzen Link, den du bekommen hast. Er sieht etwa so aus: …{prefix}/ und dann eine lange Folge von Buchstaben und Zahlen."
+    );
+    message_page(
+        "",
+        StatusCode::NOT_FOUND,
+        "Hier liegt kein Zeitraffer",
+        &[example.as_str()],
+    )
 }
 
 /// Why a link can't be opened.
@@ -583,7 +886,7 @@ async fn lookup(state: &AppState, token: &str) -> Lookup {
     Lookup::Found(share, video)
 }
 
-fn not_available(l: Lookup) -> Response {
+fn not_available(l: Lookup, root: &str) -> Response {
     // Same text for expired, revoked and unknown links (like Mosaik-Share);
     // only the status code tells them apart.
     let status = match l {
@@ -591,6 +894,7 @@ fn not_available(l: Lookup) -> Response {
         _ => StatusCode::NOT_FOUND,
     };
     message_page(
+        root,
         status,
         "Dieser Link gilt nicht (mehr)",
         &[
@@ -647,25 +951,26 @@ fn expiry_text(share: &Share) -> String {
 
 async fn share_page(
     State(state): State<AppState>,
-    Path(token): Path<String>,
+    Path(path): Path<SharePath>,
     headers: HeaderMap,
     req: Request,
 ) -> Response {
+    let Some(root) = path.root().await else {
+        return not_available(Lookup::Missing, "");
+    };
+    let token = path.token;
     let (share, _) = match lookup(&state, &token).await {
         Lookup::Found(s, v) => (s, v),
-        other => return not_available(other),
+        other => return not_available(other, &root),
     };
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
     record_view(&share.token, req.method(), &headers, peer).await;
-    let base = format!("{}/s/{}", origin(&headers), share.token);
-    let title = if share.title.is_empty() {
-        "Zeitraffer".to_string()
-    } else {
-        share.title.clone()
-    };
+    let base = format!("{}{root}/{}", origin(&headers), share.token);
+    let output_dir = state.config.read().await.output_dir.clone();
+    let title = page_title(&share, &output_dir).await;
     let t = esc(&title);
     let desc = esc(&expiry_text(&share));
     let mut buttons = String::new();
@@ -686,7 +991,7 @@ async fn share_page(
     } else {
         format!("<div class=\"dls\">{buttons}</div>\n  ")
     };
-    let umami = crate::web::analytics::share_tag();
+    let umami = crate::web::analytics::share_tag(&root);
     let html = format!(
         r#"<!DOCTYPE html>
 <html lang="de">
@@ -694,12 +999,13 @@ async fn share_page(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/svg+xml" href="{root}/favicon.svg">
 <title>{t}</title>
 <meta property="og:type" content="video.other">
 <meta property="og:title" content="{t}">
+<meta name="twitter:title" content="{t}">
 <meta property="og:description" content="{desc}">
-<meta property="og:url" content="{base}">
+<meta property="og:url" content="{base}/">
 <meta property="og:image" content="{base}/poster.jpg">
 <meta property="og:image:type" content="image/jpeg">
 <meta property="og:video" content="{base}/video.mp4">
@@ -740,12 +1046,16 @@ async fn share_page(
 
 async fn share_video(
     State(state): State<AppState>,
-    Path(token): Path<String>,
+    Path(path): Path<SharePath>,
     req: Request,
 ) -> Response {
+    let Some(root) = path.root().await else {
+        return not_available(Lookup::Missing, "");
+    };
+    let token = path.token;
     let (share, video) = match lookup(&state, &token).await {
         Lookup::Found(s, v) => (s, v),
-        other => return not_available(other),
+        other => return not_available(other, &root),
     };
     // Only links that allow it get the video as a download
     let attach = share.download
@@ -763,18 +1073,23 @@ async fn share_video(
     res
 }
 
-/// `GET /s/{token}/photos.zip`: the edited photos, if the link allows it.
+/// `GET /<prefix>/{token}/photos.zip`: the edited photos, if the link allows it.
 async fn share_photos(
     State(state): State<AppState>,
-    Path(token): Path<String>,
+    Path(path): Path<SharePath>,
     req: Request,
 ) -> Response {
+    let Some(root) = path.root().await else {
+        return not_available(Lookup::Missing, "");
+    };
+    let token = path.token;
     let (share, video) = match lookup(&state, &token).await {
         Lookup::Found(s, v) => (s, v),
-        other => return not_available(other),
+        other => return not_available(other, &root),
     };
     if !share.photos {
         return message_page(
+            &root,
             StatusCode::NOT_FOUND,
             "Fotos nicht freigegeben",
             &["Die Fotos dieses Zeitraffers sind nicht zum Herunterladen freigegeben."],
@@ -782,6 +1097,7 @@ async fn share_photos(
     }
     let Some(zip) = ensure_photos_zip(&video).await else {
         return message_page(
+            &root,
             StatusCode::NOT_FOUND,
             "Keine Fotos",
             &["Zu diesem Zeitraffer liegen keine bearbeiteten Fotos vor."],
@@ -856,6 +1172,38 @@ fn build_photos_zip(dir: &std::path::Path) -> std::io::Result<PathBuf> {
     Ok(zip)
 }
 
+/// Title of the share page: the link's title or, for a link without one, the
+/// name of the timelapse (as the app suggests it: "Zeitraffer – <name>").
+async fn page_title(share: &Share, output_dir: &std::path::Path) -> String {
+    if !share.title.is_empty() {
+        return share.title.clone();
+    }
+    let run = crate::run_info::read(&output_dir.join(&share.folder)).await;
+    let name = run
+        .as_ref()
+        .and_then(|r| r.get("person_name"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    fallback_title(name, &share.folder)
+}
+
+/// "Zeitraffer – <name>" from the name in run.json or the folder (without version).
+fn fallback_title(person_name: Option<String>, folder: &str) -> String {
+    let name = person_name.unwrap_or_else(|| {
+        crate::utils::split_folder_version(folder)
+            .0
+            .replace('_', " ")
+            .trim()
+            .to_string()
+    });
+    if name.is_empty() {
+        "Zeitraffer".into()
+    } else {
+        clean_title(&format!("Zeitraffer – {name}"))
+    }
+}
+
 /// File name of a download (without extension): the title (or folder) in plain characters.
 fn download_name(share: &Share) -> String {
     let src = if share.title.trim().is_empty() {
@@ -882,12 +1230,16 @@ fn download_name(share: &Share) -> String {
 
 async fn share_poster(
     State(state): State<AppState>,
-    Path(token): Path<String>,
+    Path(path): Path<SharePath>,
     req: Request,
 ) -> Response {
+    let Some(root) = path.root().await else {
+        return not_available(Lookup::Missing, "");
+    };
+    let token = path.token;
     let video = match lookup(&state, &token).await {
         Lookup::Found(_, v) => v,
-        other => return not_available(other),
+        other => return not_available(other, &root),
     };
     match ensure_poster(&video).await {
         Some(poster) => serve_file(poster, req).await,
@@ -959,7 +1311,7 @@ async fn ensure_poster(video: &std::path::Path) -> Option<PathBuf> {
 }
 
 /// Info page of the public port, same look as the Mosaik-Share pages.
-fn message_page(status: StatusCode, title: &str, paragraphs: &[&str]) -> Response {
+fn message_page(root: &str, status: StatusCode, title: &str, paragraphs: &[&str]) -> Response {
     let text: String = paragraphs
         .iter()
         .map(|p| format!("<p>{}</p>", esc(p)))
@@ -972,8 +1324,8 @@ fn message_page(status: StatusCode, title: &str, paragraphs: &[&str]) -> Respons
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<title>Timelapse-Share</title>
+<link rel="icon" type="image/svg+xml" href="{root}/favicon.svg">
+<title>Face-Timelapse</title>
 <style>
   /* App palette (Mosaik design template), follows the system theme */
   :root {{ --bg: #f4f4f2; --card: #fff; --text: #23272b; --muted: #667; --line: #dcdcd8; --accent: #2f6f8f; --on-accent: #fff; --shadow: rgba(0, 0, 0, .15); color-scheme: light; }}
@@ -999,7 +1351,7 @@ fn message_page(status: StatusCode, title: &str, paragraphs: &[&str]) -> Respons
 <body>
 <main>
   <div class="logo" aria-hidden="true"><svg viewBox="0 0 118 22" width="118" height="22"><rect width="16" height="22" rx="2" opacity=".2"/><rect x="20" width="16" height="22" rx="2" opacity=".4"/><rect x="40" width="16" height="22" rx="2" opacity=".6"/><rect x="60" width="16" height="22" rx="2" opacity=".8"/><rect x="80" width="16" height="22" rx="2"/><path d="M104 2 118 11 104 20z"/></svg></div>
-  <p class="kicker">Timelapse-Share</p>
+  <p class="kicker">Face-Timelapse</p>
   <h1>{t}</h1>
   {text}
   <p class="muted">Hier werden Zeitraffer-Videos geteilt. Ein Video öffnet sich nur mit dem persönlichen Link, den du bekommen hast.</p>
@@ -1019,8 +1371,8 @@ mod tests {
     fn urls_are_normalized() {
         assert_eq!(normalize_url(" ").unwrap(), "");
         assert_eq!(
-            normalize_url("yourtimelapse.example.ch/").unwrap(),
-            "https://yourtimelapse.example.ch"
+            normalize_url("yourtimelapse.example.org/").unwrap(),
+            "https://yourtimelapse.example.org"
         );
         assert_eq!(
             normalize_url("http://host:5001").unwrap(),
@@ -1067,10 +1419,13 @@ mod tests {
     #[test]
     fn origin_uses_proxy_headers() {
         let mut h = HeaderMap::new();
-        h.insert("host", HeaderValue::from_static("yourtimelapse.example.ch"));
-        assert_eq!(origin(&h), "https://yourtimelapse.example.ch");
+        h.insert(
+            "host",
+            HeaderValue::from_static("yourtimelapse.example.org"),
+        );
+        assert_eq!(origin(&h), "https://yourtimelapse.example.org");
         h.insert("x-forwarded-proto", HeaderValue::from_static("http"));
-        assert_eq!(origin(&h), "http://yourtimelapse.example.ch");
+        assert_eq!(origin(&h), "http://yourtimelapse.example.org");
         let mut h = HeaderMap::new();
         h.insert("host", HeaderValue::from_static("evil\"<x>.ch"));
         assert_eq!(origin(&h), "https://evilx.ch");
@@ -1097,7 +1452,7 @@ mod tests {
         let open = info(share("b", None), "");
         let later = info(share("c", Some(now + Duration::days(1))), "https://x.ch");
         assert!(old.expired);
-        assert_eq!(old.url.as_deref(), Some("https://x.ch/s/a"));
+        assert_eq!(old.url.as_deref(), Some("https://x.ch/face-timelapses/a/"));
         assert!(!open.expired);
         assert_eq!(open.url, None);
         assert!(!later.expired);
@@ -1265,6 +1620,185 @@ mod tests {
         let (status, _) = call(public(), "GET", "/api/shares").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _) = call(public(), "DELETE", "/api/shares/expired").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn link_titles() {
+        // Trimmed and at most TITLE_MAX characters (counted as characters, not bytes)
+        assert_eq!(clean_title("  Anna  "), "Anna");
+        let long = "ä".repeat(200);
+        assert_eq!(clean_title(&long).chars().count(), TITLE_MAX);
+        // A link without a title shows the name of the timelapse
+        assert_eq!(
+            fallback_title(Some("Jane Doe".into()), "jane_doe_2026-11-12_1430"),
+            "Zeitraffer – Jane Doe"
+        );
+        assert_eq!(
+            fallback_title(None, "jane_doe_2026-11-12_1430"),
+            "Zeitraffer – jane doe"
+        );
+        assert_eq!(fallback_title(None, ""), "Zeitraffer");
+    }
+
+    #[tokio::test]
+    async fn links_below_the_prefix() {
+        // No address saved or set in tests: the default prefix applies
+        let state = AppState::new(crate::config::Config::default());
+        let public = || public_router(state.clone());
+        let token = new_token();
+        // Unknown link: the share handler answers, icon under the prefix
+        for path in [
+            format!("/face-timelapses/{token}"),
+            format!("/face-timelapses/{token}/"),
+        ] {
+            let (status, body) = call(public(), "GET", &path).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+            assert!(body.contains("Dieser Link gilt nicht"), "{path}");
+            assert!(body.contains("href=\"/face-timelapses/favicon.svg\""));
+        }
+        for tail in ["video.mp4", "poster.jpg", "photos.zip"] {
+            let (status, body) =
+                call(public(), "GET", &format!("/face-timelapses/{token}/{tail}")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{tail}");
+            assert!(body.contains("Dieser Link gilt nicht"), "{tail}");
+        }
+        // Old link forms and other prefixes are not valid (no redirect)
+        for path in [
+            format!("/s/{token}"),
+            format!("/face-timelapses/s/{token}"),
+            format!("/timelapse/{token}/"),
+            format!("/s/{token}/video.mp4"),
+        ] {
+            let (status, body) = call(public(), "GET", &path).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+            assert!(!body.contains("/face-timelapses/favicon.svg"), "{path}");
+        }
+        let (status, _) = call(public(), "GET", "/face-timelapses/favicon.svg").await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = call(public(), "GET", "/").await;
+        assert!(body.contains("…/face-timelapses/ und dann"));
+        let (_, body) = call(public(), "GET", "/robots.txt").await;
+        assert_eq!(
+            body,
+            "User-agent: *\nAllow: /face-timelapses/\nDisallow: /\n"
+        );
+        assert!(valid_prefix("timelapse") && valid_prefix("face-tl2"));
+        assert!(!valid_prefix("") && !valid_prefix("Ab") && !valid_prefix("a.b"));
+    }
+
+    #[test]
+    fn public_address_and_prefix() {
+        let env = "https://links.example.com/face-timelapses";
+        // The saved value wins, the stack variable is the default
+        assert_eq!(effective_url("", env), env);
+        assert_eq!(effective_url("https://x.ch", env), "https://x.ch");
+        assert_eq!(effective_url("", ""), "");
+        // The path is the prefix; without one the default applies
+        assert_eq!(prefix_of(env), "/face-timelapses");
+        assert_eq!(prefix_of("https://x.ch/tl"), "/tl");
+        assert_eq!(prefix_of("https://x.ch"), DEFAULT_PREFIX);
+        assert_eq!(link_base(env), env);
+        assert_eq!(link_base("https://x.ch"), "https://x.ch/face-timelapses");
+        let link = info(share("a", None), env).url.unwrap();
+        assert_eq!(link, "https://links.example.com/face-timelapses/a/");
+        // Normalized; at most one path segment
+        assert_eq!(
+            normalize_url(" links.example.com/face-timelapses/ ").unwrap(),
+            env
+        );
+        assert!(normalize_url("https://x.ch/a/b").is_err());
+        assert!(normalize_url("https://x.ch/Big").is_err());
+        assert_eq!(normalize_url("").unwrap(), "");
+    }
+
+    #[test]
+    fn shares_api_key() {
+        let with = |v: &'static str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::AUTHORIZATION, HeaderValue::from_static(v));
+            h
+        };
+        assert_eq!(check_key("", &with("Bearer x")), KeyCheck::Off);
+        assert_eq!(check_key("  ", &HeaderMap::new()), KeyCheck::Off);
+        assert_eq!(
+            check_key("secret-key", &HeaderMap::new()),
+            KeyCheck::Refused
+        );
+        assert_eq!(
+            check_key("secret-key", &with("Bearer wrong")),
+            KeyCheck::Refused
+        );
+        assert_eq!(
+            check_key("secret-key", &with("secret-key")),
+            KeyCheck::Refused
+        );
+        assert_eq!(
+            check_key("secret-key", &with("Bearer secret-key")),
+            KeyCheck::Ok
+        );
+    }
+
+    #[test]
+    fn listed_share_fields() {
+        let mut s = share("abc", None);
+        s.views = 3;
+        let l = listed(
+            &s,
+            Some("Anna".into()),
+            "https://links.example.com/face-timelapses",
+            "https://ft.example.com",
+        );
+        assert_eq!(l.id, "abc");
+        assert_eq!(l.title, "Zeitraffer – Anna");
+        assert_eq!(
+            l.url.as_deref(),
+            Some("https://links.example.com/face-timelapses/abc/")
+        );
+        assert_eq!(
+            l.preview.as_deref(),
+            Some("https://links.example.com/face-timelapses/abc/poster.jpg")
+        );
+        assert_eq!(l.item, "Anna · 2024-01-01 12:00");
+        assert_eq!(l.person.as_deref(), Some("Anna"));
+        assert_eq!(l.views, Some(3));
+        assert!(!l.protected);
+        assert_eq!(l.open, "https://ft.example.com/?open=Anna_2024-01-01_1200");
+        // Own title wins; without public address no link and no preview
+        s.title = "Sommer".into();
+        let l = listed(&s, None, "", "https://ft.example.com");
+        assert_eq!(l.title, "Sommer");
+        assert_eq!(l.url, None);
+        assert_eq!(l.preview, None);
+        let json = serde_json::to_value(&l).unwrap();
+        for key in [
+            "id",
+            "title",
+            "url",
+            "item",
+            "person",
+            "created",
+            "expires",
+            "protected",
+            "views",
+            "preview",
+            "open",
+        ] {
+            assert!(json.get(key).is_some(), "{key}");
+        }
+        assert!(json["expires"].is_null());
+        assert_eq!(
+            item_name(None, "jane_doe_2026-11-12_1430"),
+            "jane doe · 2026-11-12 14:30"
+        );
+        assert_eq!(item_name(Some("Jane"), "jane_doe"), "Jane");
+    }
+
+    #[tokio::test]
+    async fn internal_list_only_on_the_main_port() {
+        let state = AppState::new(crate::config::Config::default());
+        // Never on the share port
+        let (status, _) = call(public_router(state.clone()), "GET", "/api/internal/shares").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 

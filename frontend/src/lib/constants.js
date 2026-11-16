@@ -15,6 +15,7 @@ export const STORAGE_KEYS = {
   sourceSort: 'immich-timelapse-source-sort',
   view: 'immich-timelapse-view', // 'classic' | 'guided'
   guidedClosedBoxes: 'immich-timelapse-guided-closed-boxes',
+  guidedResult: 'immich-timelapse-guided-result', // { folder, base }: the timelapse in step 10, kept over a reload
   lang: 'lang', // guided view language, per app (localStorage is per host, not shared)
   theme: 'immich-timelapse-theme', // 'light' | 'dark', read again in index.html before render
 };

@@ -2,7 +2,7 @@
   // Share panel (right of the result): new link with validity, active links
   // of this video with copy, change validity and revoke.
   import { t } from './i18n.svelte.js';
-  import { shares, sharesOf, createShare, updateShare, setShareDownload, revokeShare, setPublicUrl, DURATIONS, formatDate, copyText } from './shares.svelte.js';
+  import { shares, sharesOf, createShare, updateShare, setShareDownload, revokeShare, setPublicUrl, DURATIONS, TITLE_MAX, formatDate, copyText } from './shares.svelte.js';
 
   let { folderName, defaultTitle = '' } = $props();
 
@@ -63,7 +63,7 @@
     <p>{t('share.noUrl')}</p>
     <label for="g-share-url">{t('settings.shareUrl')}</label>
     <div class="row">
-      <input id="g-share-url" type="text" placeholder="https://timelapse-share.example.ch" bind:value={urlText} />
+      <input id="g-share-url" type="text" placeholder="https://links.example.org/face-timelapses" bind:value={urlText} />
       <button type="button" class="btn" disabled={busy || !urlText.trim()} onclick={saveUrl}>{t('share.saveUrl')}</button>
     </div>
   </div>
@@ -71,7 +71,7 @@
 
 <h3 class="paneSection">{t('share.new')}</h3>
 <label for="g-share-title">{t('share.titleLabel')}</label>
-<input id="g-share-title" type="text" maxlength="200" bind:value={title} />
+<input id="g-share-title" type="text" maxlength={TITLE_MAX} bind:value={title} />
 <p class="muted small">{t('share.titleHint')}</p>
 <label for="g-share-days">{t('share.validity')}</label>
 <select id="g-share-days" bind:value={days}>
@@ -97,7 +97,7 @@
 {:else}
   {#each list as s (s.token)}
     <div class="link">
-      <strong>{s.title || t('share.untitled')}</strong>
+      <strong>{s.title || defaultTitle || t('share.untitled')}</strong>
       <span class="muted small">{t('share.created', { date: formatDate(s.created_at) })} · {untilText(s)}</span>
       {#if s.url}
         <input type="text" readonly value={s.url} onfocus={(e) => e.currentTarget.select()} aria-label={t('share.link')} />

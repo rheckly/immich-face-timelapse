@@ -55,7 +55,7 @@ pub struct ApiConfig {
     /// API key for authentication.
     pub api_key: String,
 
-    /// Base URL of the Immich instance (e.g., "http://192.168.1.94:2283/api").
+    /// Base URL of the Immich instance (e.g., "http://immich-server:2283/api").
     pub base_url: String,
 
     /// Request timeout in seconds.

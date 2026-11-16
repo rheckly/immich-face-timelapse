@@ -82,11 +82,29 @@ pub fn create_router(state: AppState) -> Router {
     let config_dir = std::path::Path::new(crate::config::CONFIG_PATH)
         .parent()
         .unwrap_or(std::path::Path::new("."));
-    create_router_with_auth(state, auth::Auth::from_env(config_dir))
+    let auth = auth::Auth::from_env(config_dir);
+    let register = crate::web::family::Register::from_env();
+    tracing::info!(
+        "Family: {} ({} services), family login {}",
+        register.path.display(),
+        register.view().services.len(),
+        if auth.family_enabled() { "on" } else { "off" }
+    );
+    create_router_with_family(state, auth, register)
 }
 
 /// Create the router with a given login state (tests, or login off).
 pub fn create_router_with_auth(state: AppState, auth: std::sync::Arc<auth::Auth>) -> Router {
+    let register = crate::web::family::Register::from_env();
+    create_router_with_family(state, auth, register)
+}
+
+/// Create the router with login state and family register.
+pub fn create_router_with_family(
+    state: AppState,
+    auth: std::sync::Arc<auth::Auth>,
+    register: std::sync::Arc<crate::web::family::Register>,
+) -> Router {
     // Get output directory from config for serving results
     let output_dir = state
         .config
@@ -180,6 +198,8 @@ pub fn create_router_with_auth(state: AppState, auth: std::sync::Arc<auth::Auth>
         .with_state(state)
         // Login page, its icon and the login API (see web::auth)
         .merge(auth::routes(auth.clone()))
+        // Family switcher (behind the login like every API)
+        .merge(crate::web::family::routes(register))
         // Login first in the chain, then the origin check (it wraps the login)
         .layer(middleware::from_fn_with_state(auth, auth::require_login))
         .layer(middleware::from_fn(same_origin_only))

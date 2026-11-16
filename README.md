@@ -1,8 +1,8 @@
-# Immich Face-Timelapse
+# Face-Timelapse
 
 ***Generate timelapse videos of your loved ones' faces from your [Immich](https://immich.app/) photo library.***
 
-Immich Face-Timelapse is a fork of
+Face-Timelapse is a fork of
 [ArnaudCrl/immich-automated-selfie-timelapse](https://github.com/ArnaudCrl/immich-automated-selfie-timelapse)
 by Arnaud Cayrol. The face pipeline (cropping, alignment, quality filters, video) comes from the original project;
 this fork adds a guided, bilingual (English/German) interface, intro and outro, music, sharing and more.
@@ -118,6 +118,10 @@ services:
       - LOGIN_USER=${LOGIN_USER:-admin}
       - LOGIN_PASSWORD=${LOGIN_PASSWORD:-}
       - LOGIN_NAME=${LOGIN_NAME:-}
+      # optional statistics with Umami; an empty id means that part is not counted
+      - UMAMI_URL=${UMAMI_URL:-}
+      - UMAMI_WEBSITE_ID=${UMAMI_WEBSITE_ID:-}   # web interface
+      - UMAMI_LINKS_ID=${UMAMI_LINKS_ID:-}       # public share pages
     volumes:
       - ./config:/app/config
       - ./output:/app/output
@@ -166,13 +170,21 @@ e.g. `"5002:5000"`, if the original already uses 5000.
 | `IMMICH_BASE_URL` | yes | Address of Immich as reachable from the container, e.g. `http://immich-server:2283` |
 | `MUSIC_DIR` | no | Music folder inside the container (default `/app/music`) |
 | `SHARE_PORT` | no | Port of the public share listener (default `5001`) |
+| `SHARES_API_KEY` | no | Key for the link list `GET /api/internal/shares` (see Sharing); without it the list does not exist |
+| `SHARE_PUBLIC_URL` | no | Default public address of shared links, with path, e.g. `https://links.example.com/face-timelapses` (a value saved under Settings wins) |
 | `SMARTALBUMS_URL` | no | Immich Smart Albums address, enables the "Shared with" source |
 | `CONNECT_KEY` | no | Connect key of Immich Smart Albums (sent as `X-Connect-Key`) |
 | `UMAMI_URL` | no | Umami server (or its tracker script URL) for usage statistics |
-| `UMAMI_WEBSITE_ID` | no | Umami website ID; statistics are off unless both Umami variables are set |
+| `UMAMI_WEBSITE_ID` | no | Umami website ID of the app (web interface); not counted without it |
+| `UMAMI_LINKS_ID` | no | Umami website ID of the public share pages, tagged `face-timelapse`; not counted without it |
 | `LOGIN_USER` | no | User name of the login (default `admin`) |
 | `LOGIN_PASSWORD` | no | Password of the login; turns the login on. Without it the web interface is open as before |
 | `LOGIN_NAME` | no | Display name in the profile menu, e.g. `Jane Doe` (initials `JD`); default is the user name |
+| `FAMILY_FILE` | no | Shared register of the Immich services (default `/family/family.json`), see [Family](#family) |
+| `FAMILY_ID` | no | Own id in the register (default `timelapse`) |
+| `FAMILY_SECRET` | no | Shared secret (at least 16 characters, the same in every service); turns the family login on |
+| `FAMILY_COOKIE_DOMAIN` | no | Parent domain of all services, e.g. `.example.com` |
+| `FAMILY_SSO` | no | `off` turns the family login off while the secret stays set |
 
 All optional features are simply hidden or off when their variables are missing.
 
@@ -211,8 +223,30 @@ only delivers the share page, the video and, if allowed per link, a download of 
 
 To share with people outside your network:
 
-1. publish port 5001 (and only this port) through your reverse proxy, e.g. as `https://share.example.com`,
-2. enter this address as **public address** under **Settings** in the app.
+1. publish port 5001 (and only this port) through your reverse proxy, e.g. as
+   `https://links.example.com/face-timelapses`,
+2. enter this address as **public address** under **Settings** in the app, or set it as default with the variable
+   `SHARE_PUBLIC_URL` in your stack.
+
+Links read `<public address>/<code>/`, e.g. `https://links.example.com/face-timelapses/<code>/`. The path of the
+address is the prefix of the links; an address without a path gets `/face-timelapses`. This way one links host can
+serve several services. Pass the path through unchanged (e.g. nginx
+`location ^~ /face-timelapses/ { proxy_pass http://host:5001; }`). `robots.txt` on the share port only allows this
+path. Links of the older form `/s/<code>` (up to version 1.0.9) are no longer served and show "link not valid".
+
+`SHARE_PUBLIC_URL` is only the default: the field under Settings shows it with the note "Default from the stack", a
+value saved there replaces it, and emptying the field brings the default back.
+
+**Link list for other apps.** With the variable `SHARES_API_KEY` set, the web interface port (5000, never the share
+port) answers `GET /api/internal/shares` with header `Authorization: Bearer <SHARES_API_KEY>`: all links, newest
+first, expired ones included, as JSON `{source, version, shares: [{id, title, url, item, person, created, expires,
+protected, views, preview, open}]}`. Immich Smart Albums uses it for its overview of shared links. `source` is the id
+from the family register (`timelapse`), `open` opens the timelapse in the app (`/?open=<folder>`). The key replaces
+the login for this one address; a wrong key gives 401, without the variable the address gives 404.
+
+Each link has a **title** (up to 120 characters), prefilled with the timelapse's name ("Timelapse – <name>") and
+changeable later under **Shared timelapses**. It is the heading of the share page, the browser tab and the link
+preview (`og:title`, `twitter:title`); a link without a title shows the timelapse's name.
 
 Share links never need a login. Protect the web interface on port 5000 with the login (see below) and keep it
 inside your network or behind your reverse proxy's access control; never publish it like port 5001.
@@ -275,6 +309,41 @@ How it works:
   outside your home network, otherwise the password travels in plain text.
 - Behind a reverse proxy in your network, the address for the lock comes from `X-Forwarded-For`.
 - Not behind the login: the health check (`/api/health`), the login page, and the share links on port 5001.
+
+### Family
+
+Face-Timelapse can sit next to the other Immich services (Mosaik, Collage, Reels, Smart Albums). With a shared
+register, the first box asks **What would you like to create today?** with **New timelapse** and **Something else**;
+the latter opens the panel **Other services**, and a click there starts a new project in that service. Without a
+register, or when it lists no other service, the box stays as before.
+
+**Register.** Mount one `family.json` into every service, e.g. `./family:/family:ro`:
+
+```json
+{
+  "services": [
+    { "id": "mosaik", "name": "Immich Mosaik", "url": "https://mosaik.example.com", "new_path": "/new", "enabled": true },
+    { "id": "timelapse", "name": "Face-Timelapse", "url": "https://timelapse.example.com", "new_path": "/", "enabled": true }
+  ]
+}
+```
+
+Entries with `"enabled": false`, without a lowercase `id`, an `http(s)` address or a `new_path` starting with `/`
+(default `/`) are skipped; the file is read again on every request, so changes need no restart. For Face-Timelapse, `new_path` is `/`:
+the start page, where **New timelapse** begins a new one. `GET /api/family` needs a login (when the login is on);
+the service icons are served without login under `/brand/icon-<id>-light.svg` and `-dark.svg`.
+
+**Family login.** With the [login](#login) on and the same `FAMILY_SECRET` in every service, signing in here also
+sets a shared cookie `family_session` for `FAMILY_COOKIE_DOMAIN`; the other services accept it, so signing in once is
+enough. Signing out removes it again. Without these variables everything works as before.
+
+```yaml
+    environment:
+      FAMILY_SECRET: ${FAMILY_SECRET}        # in .env, e.g. from: openssl rand -hex 32
+      FAMILY_COOKIE_DOMAIN: .example.com
+    volumes:
+      - ./family:/family:ro
+```
 
 ### Quality settings
 

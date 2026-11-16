@@ -3,7 +3,7 @@
   // Mosaik decision 20 of 15.11.2026). It replaces the sun/moon button and the
   // EN|DE switch: appearance and language sit in the menu. Pattern and look
   // copied from Mosaik app/profile.js.
-  // - With login (LOGIN_PASSWORD): initials of LOGIN_NAME ("Roger Heckly" -> RH),
+  // - With login (LOGIN_PASSWORD): initials of LOGIN_NAME ("Jane Doe" -> JD),
   //   else the first letter of LOGIN_USER. Menu: name, "Signed in as …",
   //   service, appearance, language, line, "Sign out".
   // - Without login: the service letter F on the accent, menu with appearance
@@ -42,7 +42,7 @@
       .finally(() => (loaded = true));
   });
 
-  /** "Roger Heckly" -> "RH", "Anna" -> "A"; without a name the first letter of the user. */
+  /** "Jane Doe" -> "JD", "Anna" -> "A"; without a name the first letter of the user. */
   function initials(name, user) {
     const words = String(name || '').trim().split(/\s+/).filter(Boolean);
     const first = (s) => ([...s][0] || '').toUpperCase();

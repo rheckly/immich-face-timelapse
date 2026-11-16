@@ -6,7 +6,7 @@ import { installAuthRedirect } from './lib/auth.js';
 // With a login on the server, a 401 leads to the login page
 installAuthRedirect();
 
-// Optional Umami statistics: on when the server has UMAMI_URL and UMAMI_WEBSITE_ID
+// Optional Umami statistics of the app: on when the server has UMAMI_URL and UMAMI_WEBSITE_ID
 fetch('/api/analytics')
   .then((r) => (r.ok ? r.json() : null))
   .then((u) => {
