@@ -39,7 +39,7 @@
       <button type="button" class="on" aria-pressed="true">Classic</button>
       <button type="button" aria-pressed="false" onclick={() => setView('guided')}>Guided</button>
     </div>
-    <ProfileButton />
+    <ProfileButton settings={false} />
   </nav>
   <App />
 {/if}

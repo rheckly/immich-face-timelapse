@@ -99,14 +99,13 @@
 @media (max-width: 640px) { .guided .tagline { display: none; } }
 /* Reused ConnectionStatus has a fixed dark pill: follow the theme here only */
 .guided > header .connection-status { background: var(--bg); border: 1px solid var(--line); color: var(--text); }
-.guided .themeBtn { width: 38px; height: 34px; padding: 0; font-size: 17px; line-height: 1; }
-.guided .langSwitch { display: flex; height: 30px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-.guided .langSwitch button { border: 0; border-radius: 0; margin: 0; padding: 0 9px; background: var(--bg); color: inherit; font-size: 13px; }
-.guided .langSwitch button[aria-pressed='true'] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
-.guided .crumbs { flex: 1 1 160px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; font-size: 13px; }
+.guided .crumbs { flex: 1 1 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; font-size: 13px; }
 .guided .crumbs button { padding: 2px 6px; background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; }
 .guided .crumbs .sep { padding: 2px 0; opacity: 0.6; }
 .guided .crumbs .now { padding: 2px 6px; font-weight: 600; }
+/* Like Mosaik: on narrow screens the path gets its own line, so logo, title and profile circle stay in one row at 375px */
+@media (max-width: 600px) { .guided .crumbs { order: 1; flex-basis: 100%; } .guided .crumbs:empty { display: none; } }
+@media (max-width: 420px) { .guided > header { gap: 6px; } .guided .brand { gap: 8px; } }
 
 /* Columns: process on the left, panels next to it, newest on the right */
 .guided > main {

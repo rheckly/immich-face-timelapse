@@ -312,6 +312,15 @@ it on a library you care about.
   face pipeline. If you like this project, please also star the original.
 - The [Immich](https://immich.app/) team and contributors.
 
+## Disclaimer
+
+This is a personal hobby project, provided as is, without warranty of any kind (see the [MIT License](LICENSE)).
+You use it at your own risk. I accept no liability for any loss or damage, including lost or changed photos, exposed
+share links or problems with your Immich server. The app only reads from Immich. Everyone who runs this project is
+responsible for setting the permissions correctly, so that the API key can only read from Immich and nothing more.
+Keep backups of your library, and do not expose the app to the internet without the login and a reverse proxy with
+HTTPS.
+
 ## License
 
 [MIT License](LICENSE). Original work © 2025 Arnaud Cayrol; the license and its copyright notice stay with all

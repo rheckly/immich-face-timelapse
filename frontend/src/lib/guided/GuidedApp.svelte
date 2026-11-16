@@ -6,6 +6,7 @@
   import './guided.css';
   import AboutPane from './AboutPane.svelte';
   import ProfileButton from '../ProfileButton.svelte';
+  import { theme } from '../theme.svelte.js';
   import ChangelogPane from './ChangelogPane.svelte';
   import SettingsPane from './SettingsPane.svelte';
   import PeriodPane from './PeriodPane.svelte';
@@ -38,7 +39,7 @@
   import { sanitizeFolderName, formatFolderVersion } from '../utils.js';
   import { handleError, showErrorAlert } from '../errorHandler.js';
   import { STORAGE_KEYS, WS, JOB_STATUS, API } from '../constants.js';
-  import { t, i18n, setLang, LANGS, locale, fmt } from './i18n.svelte.js';
+  import { t, locale, fmt } from './i18n.svelte.js';
 
   let { onswitch } = $props();
 
@@ -223,13 +224,9 @@
 
   // Columns: show as many columns from the right as fit (fitColumns from Mosaik)
   let pageW = $state(1200);
-  // ===== Theme (like Mosaik: index.html sets it before render, the button switches and saves it) =====
-  let dark = $state(document.documentElement.dataset.theme !== 'light');
-  function toggleTheme() {
-    dark = !dark;
-    localStorage.setItem(STORAGE_KEYS.theme, dark ? 'dark' : 'light');
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  }
+  // ===== Theme (like Mosaik: index.html sets it before render, the profile menu switches and saves it) =====
+  // Switched in the profile menu (ProfileButton), shared through theme.svelte.js
+  let dark = $derived(theme.dark);
 
   let innerWidth = $state(1200);
   let narrow = $derived(innerWidth <= 860);
@@ -845,18 +842,6 @@
         {/each}
       {/if}
     </nav>
-    <nav class="langSwitch" aria-label={t('lang.label')}>
-      {#each LANGS as l (l)}
-        <button type="button" aria-pressed={i18n.lang === l} title={t('lang.' + l)} onclick={() => setLang(l)}>{l.toUpperCase()}</button>
-      {/each}
-    </nav>
-    <button
-      type="button"
-      class="themeBtn"
-      title={dark ? t('theme.light') : t('theme.dark')}
-      aria-label={dark ? t('theme.light') : t('theme.dark')}
-      onclick={toggleTheme}>{dark ? '☀️' : '🌙'}</button
-    >
     <ProfileButton />
   </header>
 

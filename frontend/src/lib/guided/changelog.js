@@ -11,6 +11,14 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.5',
+    released: false,
+    changes: [
+      { type: 'CHG', de: `Oben rechts steht nur noch der Profil-Kreis: mit Login deine Initialen, ohne Login ein «F». Im Menü wählst du Darstellung (Hell/Dunkel) und Sprache (Deutsch/English); die beiden Knöpfe dafür in der Kopfzeile entfallen. Gleich wie bei Mosaik, Reels und den übrigen Immich-Diensten.`, en: `Only the profile circle remains at the top right: your initials with login, an "F" without. Its menu lets you choose the appearance (light/dark) and language (Deutsch/English); the two buttons for this in the header are gone. The same as in Mosaik, Reels and the other Immich services.` },
+      { type: 'CHG', de: `README mit Abschnitt «Disclaimer»: privates Hobbyprojekt ohne Gewähr; der API-Schlüssel soll in Immich nur lesen dürfen, und die App gehört nur mit Login und HTTPS-Proxy ins Internet.`, en: `README with a "Disclaimer" section: a personal hobby project without warranty; the API key should only be allowed to read from Immich, and the app should only face the internet with the login and an HTTPS proxy.` },
+    ],
+  },
+  {
     version: '1.0.4',
     date: '2026-11-15',
     released: true,
