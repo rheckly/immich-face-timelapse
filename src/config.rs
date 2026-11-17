@@ -1098,7 +1098,8 @@ impl Config {
     ///
     /// Recognized variables:
     /// - IMMICH_API_KEY - API key for Immich
-    /// - IMMICH_BASE_URL - Base URL of Immich instance
+    /// - IMMICH_URL - Base URL of Immich instance (name shared with the other
+    ///   apps of the family); IMMICH_BASE_URL is read when it is missing
     pub fn from_env() -> Self {
         Config::default().with_env()
     }
@@ -1108,7 +1109,7 @@ impl Config {
         if let Ok(key) = std::env::var("IMMICH_API_KEY") {
             self.api.api_key = key;
         }
-        if let Ok(url) = std::env::var("IMMICH_BASE_URL") {
+        if let Some(url) = immich_url(|name| std::env::var(name).ok()) {
             self.api.base_url = url;
         }
         if let Ok(dir) = std::env::var("MUSIC_DIR") {
@@ -1180,9 +1181,42 @@ impl Config {
 // Tests
 // ============================================================================
 
+/// Address of Immich: `IMMICH_URL` as in the other apps of the family, else
+/// the older `IMMICH_BASE_URL`; an empty value counts as missing.
+fn immich_url(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    ["IMMICH_URL", "IMMICH_BASE_URL"]
+        .into_iter()
+        .filter_map(var)
+        .find(|v| !v.trim().is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn immich_url_falls_back_to_the_old_name() {
+        fn url(pairs: &[(&str, &str)]) -> Option<String> {
+            immich_url(|name| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            })
+        }
+        let new = "http://immich-new:2283";
+        let old = "http://immich-old:2283";
+        assert_eq!(
+            url(&[("IMMICH_URL", new), ("IMMICH_BASE_URL", old)]).as_deref(),
+            Some(new)
+        );
+        assert_eq!(url(&[("IMMICH_BASE_URL", old)]).as_deref(), Some(old));
+        assert_eq!(
+            url(&[("IMMICH_URL", " "), ("IMMICH_BASE_URL", old)]).as_deref(),
+            Some(old)
+        );
+        assert_eq!(url(&[]), None);
+    }
 
     #[test]
     fn test_default_config() {

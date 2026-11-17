@@ -2,7 +2,7 @@
   // Share panel (right of the result): new link with validity, active links
   // of this video with copy, change validity and revoke.
   import { t } from './i18n.svelte.js';
-  import { shares, sharesOf, createShare, updateShare, setShareDownload, revokeShare, setPublicUrl, VALIDITY_DEFAULT, validityBody, TITLE_MAX, formatDate, copyText } from './shares.svelte.js';
+  import { shares, sharesOf, createShare, updateShare, setShareDownload, revokeShare, setPublicUrl, VALIDITY_DEFAULT, validityBody, TITLE_MAX, formatDate, copyText, todayIso, fromDay, endDay, spanOk, pendingPrefix } from './shares.svelte.js';
   import ValiditySelect from './ValiditySelect.svelte';
 
   let { folderName, defaultTitle = '' } = $props();
@@ -11,16 +11,20 @@
   let title = $state('');
   let validity = $state(VALIDITY_DEFAULT);
   let validDate = $state('');
+  let validFrom = $state(todayIso());
   let download = $state(false);
   let photos = $state(false);
   let busy = $state(false);
   let error = $state('');
   let copied = $state('');
   let urlText = $state('');
-  // Per link: chosen new validity { choice, date }
+  // Per link: chosen new start and validity { from, choice, date }
   let change = $state({});
-  const changeOf = (token) => change[token] ?? { choice: VALIDITY_DEFAULT, date: '' };
-  const setChange = (token, key, v) => (change[token] = { ...changeOf(token), [key]: v });
+  const changeOf = (s) => change[s.token] ?? { from: fromDay(s), choice: VALIDITY_DEFAULT, date: '' };
+  const setChange = (s, key, v) => (change[s.token] = { ...changeOf(s), [key]: v });
+  // Start and end of the new link fit together
+  let newOk = $derived(spanOk(validFrom, endDay(validity, validDate)));
+  const linkOk = (s) => spanOk(changeOf(s).from, endDay(changeOf(s).choice, changeOf(s).date));
 
   $effect(() => {
     title = defaultTitle;
@@ -29,7 +33,7 @@
     urlText = shares.public_url;
   });
 
-  const untilText = (s) => (s.expires_at ? t('share.until', { date: formatDate(s.expires_at) }) : t('share.noExpiry'));
+  const untilText = (s) => pendingPrefix(s, t) + (s.expires_at ? t('share.until', { date: formatDate(s.expires_at) }) : t('share.noExpiry'));
 
   async function run(fn) {
     busy = true;
@@ -42,10 +46,13 @@
     busy = false;
   }
   const create = () => run(async () => {
-    const s = await createShare(folderName, title, validityBody(validity, validDate), download, photos);
+    const s = await createShare(folderName, title, { ...validityBody(validity, validDate), valid_from: validFrom || null }, download, photos);
     if (s.url) copy(s);
   });
-  const extend = (s) => run(() => updateShare(s.token, s.title, validityBody(changeOf(s.token).choice, changeOf(s.token).date)));
+  const extend = (s) => {
+    const c = changeOf(s);
+    return run(() => updateShare(s.token, s.title, { ...validityBody(c.choice, c.date), valid_from: c.from || null }));
+  };
   const toggleDownload = (s, change) => run(() => setShareDownload(s.token, change));
   const revoke = (s) => {
     if (confirm(t('share.revokeConfirm'))) run(() => revokeShare(s.token));
@@ -76,10 +83,17 @@
 <label for="g-share-title">{t('share.titleLabel')}</label>
 <input id="g-share-title" type="text" maxlength={TITLE_MAX} bind:value={title} />
 <p class="muted small">{t('share.titleHint')}</p>
-<label for="g-share-days">{t('share.validity')}</label>
 <div class="row">
-  <ValiditySelect id="g-share-days" label={t('share.validity')} bind:choice={validity} bind:date={validDate} />
+  <span class="field">
+    <label for="g-share-from">{t('valid.from')}</label>
+    <input id="g-share-from" type="date" min={todayIso()} bind:value={validFrom} />
+  </span>
+  <span class="field">
+    <label for="g-share-days">{t('share.validity')}</label>
+    <ValiditySelect id="g-share-days" label={t('share.validity')} bind:choice={validity} bind:date={validDate} />
+  </span>
 </div>
+{#if !newOk}<p class="err small">{t('valid.beforeStart')}</p>{/if}
 <label class="check">
   <input type="checkbox" bind:checked={download} /> {t('share.download')}
 </label>
@@ -89,7 +103,7 @@
 </label>
 <p class="muted small">{t('share.photosHint')}</p>
 <div class="btnRow mt">
-  <button type="button" class="btn primary" disabled={busy || !validityBody(validity, validDate)} onclick={create}>{t('share.create')}</button>
+  <button type="button" class="btn primary" disabled={busy || !validityBody(validity, validDate) || !newOk} onclick={create}>{t('share.create')}</button>
 </div>
 
 {#if error}<p class="err">{error}</p>{/if}
@@ -120,10 +134,12 @@
         {t('share.photos')}
       </label>
       <div class="row">
-        <ValiditySelect label={t('share.validity')} bind:choice={() => changeOf(s.token).choice, (v) => setChange(s.token, 'choice', v)} bind:date={() => changeOf(s.token).date, (v) => setChange(s.token, 'date', v)} />
-        <button type="button" class="btn" disabled={busy || !validityBody(changeOf(s.token).choice, changeOf(s.token).date)} onclick={() => extend(s)}>{t('share.setValidity')}</button>
+        <input type="date" min={todayIso()} aria-label={t('valid.from')} title={t('valid.from')} value={changeOf(s).from} onchange={(e) => setChange(s, 'from', e.currentTarget.value)} />
+        <ValiditySelect label={t('share.validity')} bind:choice={() => changeOf(s).choice, (v) => setChange(s, 'choice', v)} bind:date={() => changeOf(s).date, (v) => setChange(s, 'date', v)} />
+        <button type="button" class="btn" disabled={busy || !validityBody(changeOf(s).choice, changeOf(s).date) || !linkOk(s)} onclick={() => extend(s)}>{t('share.setValidity')}</button>
         <button type="button" class="btn danger" disabled={busy} onclick={() => revoke(s)}>{t('share.revoke')}</button>
       </div>
+      {#if !linkOk(s)}<p class="err small">{t('valid.beforeStart')}</p>{/if}
     </div>
   {/each}
 {/if}
@@ -150,6 +166,15 @@
   .row select {
     flex: 1 1 140px;
     min-width: 0;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 140px;
+    min-width: 0;
+  }
+  .field input {
+    flex: none;
   }
   .link {
     display: flex;

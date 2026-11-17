@@ -1,7 +1,7 @@
 <script>
   import { t } from './i18n.svelte.js';
   import { formatSize } from '../utils.js';
-  import { shares, sharesOf, formatDate, copyText } from './shares.svelte.js';
+  import { shares, sharesOf, formatDate, copyText, pendingPrefix } from './shares.svelte.js';
 
   // stamp changes whenever the result may have changed, so the video is not served from the cache
   let { folderName, folder = null, stamp = 0, photosOpen = false, onphotos, shareOpen = false, onshare, stale = false, onrecreate } = $props();
@@ -14,7 +14,7 @@
       setTimeout(() => (copied = false), 2000);
     }
   }
-  const until = (s) => (s.expires_at ? t('share.until', { date: formatDate(s.expires_at) }) : t('share.noExpiry'));
+  const until = (s) => pendingPrefix(s, t) + (s.expires_at ? t('share.until', { date: formatDate(s.expires_at) }) : t('share.noExpiry'));
 
   let videoUrl = $derived(
     `/output/${encodeURIComponent(folderName)}/${encodeURIComponent(folderName)}.mp4?v=${stamp}`

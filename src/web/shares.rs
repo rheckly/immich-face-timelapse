@@ -88,6 +88,10 @@ pub struct Share {
     #[serde(default)]
     pub title: String,
     pub created_at: DateTime<Utc>,
+    /// Start of validity (00:00 local time of the start day, design decision
+    /// 39); `None` = valid at once (all links before 1.0.17).
+    #[serde(default)]
+    pub valid_from: Option<DateTime<Utc>>,
     /// `None` = valid until revoked.
     #[serde(default)]
     pub expires_at: Option<DateTime<Utc>>,
@@ -141,6 +145,11 @@ fn local_today() -> NaiveDate {
 impl Share {
     fn is_expired(&self, now: DateTime<Utc>) -> bool {
         self.expires_at.is_some_and(|e| e <= now)
+    }
+
+    /// Not valid yet: the start day has not come.
+    fn is_pending(&self, now: DateTime<Utc>) -> bool {
+        self.valid_from.is_some_and(|f| now < f)
     }
 }
 
@@ -335,6 +344,53 @@ fn day_end<Tz: TimeZone>(tz: &Tz, day: NaiveDate) -> DateTime<Utc> {
     }
 }
 
+/// Start of `day` (00:00:00) in the time zone `tz`, in UTC.
+fn day_start<Tz: TimeZone>(tz: &Tz, day: NaiveDate) -> DateTime<Utc> {
+    let start = day.and_time(NaiveTime::MIN);
+    match tz.from_local_datetime(&start).earliest() {
+        Some(t) => t.with_timezone(&Utc),
+        // 00:00 skipped by a clock change: an hour later
+        None => tz
+            .from_local_datetime(&(start + Duration::hours(1)))
+            .earliest()
+            .map_or_else(|| start.and_utc(), |t| t.with_timezone(&Utc)),
+    }
+}
+
+/// Start of validity (design decision 39): `None` or today = at once
+/// (`None`), a later day = 00:00 local time of that day.
+fn valid_from<Tz: TimeZone>(
+    tz: &Tz,
+    day: Option<NaiveDate>,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, (StatusCode, String)> {
+    let today = now.with_timezone(tz).date_naive();
+    let last = today + Duration::days(i64::from(MAX_DAYS));
+    match day {
+        None => Ok(None),
+        Some(d) if d < today || d > last => Err((
+            StatusCode::BAD_REQUEST,
+            format!("valid_from must be between {today} and {last}"),
+        )),
+        Some(d) if d == today => Ok(None),
+        Some(d) => Ok(Some(day_start(tz, d))),
+    }
+}
+
+/// A link must not end before it starts.
+fn check_span(
+    from: Option<DateTime<Utc>>,
+    expires: Option<DateTime<Utc>>,
+) -> Result<(), (StatusCode, String)> {
+    match (from, expires) {
+        (Some(f), Some(e)) if e < f => Err((
+            StatusCode::BAD_REQUEST,
+            "Der Link würde ablaufen, bevor er gilt. Wähle ein späteres Ende oder einen früheren Start.".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Validity of a link (design decision 38): `days` 0 = end of today, 1 = end
 /// of tomorrow, N = end of today + N days; `until` = end of that day (from
 /// today on); neither = unlimited. Days end at 23:59:59 in `tz`.
@@ -505,6 +561,9 @@ struct ListedShare {
     item: String,
     person: Option<String>,
     created: DateTime<Utc>,
+    /// Start of validity, `null` = at once (design decision 39).
+    #[serde(rename = "validFrom")]
+    valid_from: Option<DateTime<Utc>>,
     expires: Option<DateTime<Utc>>,
     protected: bool,
     views: Option<u64>,
@@ -546,6 +605,7 @@ fn listed(share: &Share, person: Option<String>, public_url: &str, app_url: &str
         item: item_name(person.as_deref(), &share.folder),
         person,
         created: share.created_at,
+        valid_from: share.valid_from,
         expires: share.expires_at,
         protected: false,
         views: Some(share.views),
@@ -687,6 +747,9 @@ pub struct CreateRequest {
     /// Valid until the end of this day (instead of `days`).
     #[serde(default)]
     pub until: Option<NaiveDate>,
+    /// Valid from this day on (00:00 local time); missing or today = at once.
+    #[serde(default)]
+    pub valid_from: Option<NaiveDate>,
     #[serde(default)]
     pub download: bool,
     #[serde(default)]
@@ -710,12 +773,16 @@ async fn create_share(
         ));
     }
     let now = Utc::now();
+    let start = valid_from(&chrono::Local, req.valid_from, now)?;
+    let expires_at = expiry(&chrono::Local, req.days, req.until, now)?;
+    check_span(start, expires_at)?;
     let share = Share {
         token: new_token(),
         folder: req.folder,
         title: clean_title(&req.title),
         created_at: now,
-        expires_at: expiry(&chrono::Local, req.days, req.until, now)?,
+        valid_from: start,
+        expires_at,
         download: req.download,
         photos: req.photos,
         views: 0,
@@ -740,13 +807,18 @@ pub struct UpdateRequest {
     /// New validity until the end of this day (instead of `days`).
     #[serde(default)]
     pub until: Option<NaiveDate>,
+    /// New start day; `null` = at once, missing = keep.
+    #[serde(default, deserialize_with = "present")]
+    pub valid_from: Option<Option<NaiveDate>>,
     pub download: Option<bool>,
     pub photos: Option<bool>,
 }
 
 /// Tells a field sent as `null` (`Some(None)`) from a missing one (`None`).
-fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<u32>>, D::Error> {
-    Option::<u32>::deserialize(d).map(Some)
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
 }
 
 async fn update_share(
@@ -759,6 +831,10 @@ async fn update_share(
         (None, Some(days)) => Some(expiry(&chrono::Local, days, None, now)?),
         (None, None) => None,
     };
+    let start = match req.valid_from {
+        Some(day) => Some(valid_from(&chrono::Local, day, now)?),
+        None => None,
+    };
     let _guard = LOCK.lock().await;
     let mut store = load().await;
     let share = store
@@ -766,9 +842,11 @@ async fn update_share(
         .iter_mut()
         .find(|s| s.token == token)
         .ok_or((StatusCode::NOT_FOUND, "Link nicht gefunden".to_string()))?;
-    if let Some(e) = expires_at {
-        share.expires_at = e;
-    }
+    let new_start = start.unwrap_or(share.valid_from);
+    let new_end = expires_at.unwrap_or(share.expires_at);
+    check_span(new_start, new_end)?;
+    share.valid_from = new_start;
+    share.expires_at = new_end;
     if let Some(d) = req.download {
         share.download = d;
     }
@@ -975,6 +1053,8 @@ fn nothing_here(prefix: &str) -> Response {
 /// Why a link can't be opened.
 enum Lookup {
     Found(Share, PathBuf),
+    /// Valid from this time on (design decision 39).
+    NotYet(DateTime<Utc>),
     Expired,
     Missing,
 }
@@ -991,8 +1071,12 @@ async fn lookup(state: &AppState, token: &str) -> Lookup {
     let Some(share) = share else {
         return Lookup::Missing;
     };
-    if share.is_expired(Utc::now()) {
+    let now = Utc::now();
+    if share.is_expired(now) {
         return Lookup::Expired;
+    }
+    if let Some(from) = share.valid_from.filter(|_| share.is_pending(now)) {
+        return Lookup::NotYet(from);
     }
     if validate_path_component(&share.folder, "folder name").is_err() {
         return Lookup::Missing;
@@ -1004,7 +1088,40 @@ async fn lookup(state: &AppState, token: &str) -> Lookup {
     Lookup::Found(share, video)
 }
 
-fn not_available(l: Lookup, root: &str) -> Response {
+/// Whether the visitor's browser prefers English (`Accept-Language`); the
+/// share pages are German otherwise.
+fn visitor_english(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT_LANGUAGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|first| first.trim().to_ascii_lowercase())
+        .is_some_and(|first| !first.is_empty() && !first.starts_with("de"))
+}
+
+/// "Dieser Link ist ab 24.12.2026 gültig." in the visitor's language, the
+/// start day in local time.
+fn not_yet_text(from: DateTime<Utc>, english: bool) -> String {
+    let day = from.with_timezone(&chrono::Local).date_naive();
+    if english {
+        format!("This link is valid from {}.", day.format("%-d %b %Y"))
+    } else {
+        format!("Dieser Link ist ab {} gültig.", day.format("%d.%m.%Y"))
+    }
+}
+
+fn not_available(l: Lookup, root: &str, headers: &HeaderMap) -> Response {
+    if let Lookup::NotYet(from) = l {
+        // Hint page without any content of the link
+        let english = visitor_english(headers);
+        return message_page_in(
+            root,
+            StatusCode::FORBIDDEN,
+            english,
+            &not_yet_text(from, english),
+            &[],
+        );
+    }
     // Same text for expired, revoked and unknown links (like Mosaik-Share);
     // only the status code tells them apart.
     let status = match l {
@@ -1074,12 +1191,12 @@ async fn share_page(
     req: Request,
 ) -> Response {
     let Some(root) = path.root().await else {
-        return not_available(Lookup::Missing, "");
+        return not_available(Lookup::Missing, "", &headers);
     };
     let token = path.token;
     let (share, _) = match lookup(&state, &token).await {
         Lookup::Found(s, v) => (s, v),
-        other => return not_available(other, &root),
+        other => return not_available(other, &root, &headers),
     };
     let peer = req
         .extensions()
@@ -1168,12 +1285,12 @@ async fn share_video(
     req: Request,
 ) -> Response {
     let Some(root) = path.root().await else {
-        return not_available(Lookup::Missing, "");
+        return not_available(Lookup::Missing, "", req.headers());
     };
     let token = path.token;
     let (share, video) = match lookup(&state, &token).await {
         Lookup::Found(s, v) => (s, v),
-        other => return not_available(other, &root),
+        other => return not_available(other, &root, req.headers()),
     };
     // Only links that allow it get the video as a download
     let attach = share.download
@@ -1198,12 +1315,12 @@ async fn share_photos(
     req: Request,
 ) -> Response {
     let Some(root) = path.root().await else {
-        return not_available(Lookup::Missing, "");
+        return not_available(Lookup::Missing, "", req.headers());
     };
     let token = path.token;
     let (share, video) = match lookup(&state, &token).await {
         Lookup::Found(s, v) => (s, v),
-        other => return not_available(other, &root),
+        other => return not_available(other, &root, req.headers()),
     };
     if !share.photos {
         return message_page(
@@ -1352,12 +1469,12 @@ async fn share_poster(
     req: Request,
 ) -> Response {
     let Some(root) = path.root().await else {
-        return not_available(Lookup::Missing, "");
+        return not_available(Lookup::Missing, "", req.headers());
     };
     let token = path.token;
     let video = match lookup(&state, &token).await {
         Lookup::Found(_, v) => v,
-        other => return not_available(other, &root),
+        other => return not_available(other, &root, req.headers()),
     };
     match ensure_poster(&video).await {
         Some(poster) => serve_file(poster, req).await,
@@ -1430,13 +1547,35 @@ async fn ensure_poster(video: &std::path::Path) -> Option<PathBuf> {
 
 /// Info page of the public port, same look as the Mosaik-Share pages.
 fn message_page(root: &str, status: StatusCode, title: &str, paragraphs: &[&str]) -> Response {
+    message_page_in(root, status, false, title, paragraphs)
+}
+
+/// Message page in German or (`english`) English.
+fn message_page_in(
+    root: &str,
+    status: StatusCode,
+    english: bool,
+    title: &str,
+    paragraphs: &[&str],
+) -> Response {
+    let (lang, about) = if english {
+        (
+            "en",
+            "Timelapse videos are shared here. A video only opens with the personal link you were given.",
+        )
+    } else {
+        (
+            "de",
+            "Hier werden Zeitraffer-Videos geteilt. Ein Video öffnet sich nur mit dem persönlichen Link, den du bekommen hast.",
+        )
+    };
     let text: String = paragraphs
         .iter()
         .map(|p| format!("<p>{}</p>", esc(p)))
         .collect();
     let html = format!(
         r#"<!DOCTYPE html>
-<html lang="de">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -1472,7 +1611,7 @@ fn message_page(root: &str, status: StatusCode, title: &str, paragraphs: &[&str]
   <p class="kicker">Face-Timelapse</p>
   <h1>{t}</h1>
   {text}
-  <p class="muted">Hier werden Zeitraffer-Videos geteilt. Ein Video öffnet sich nur mit dem persönlichen Link, den du bekommen hast.</p>
+  <p class="muted">{about}</p>
 </main>
 </body>
 </html>"#,
@@ -1529,6 +1668,7 @@ mod tests {
             folder: "a".into(),
             title: String::new(),
             created_at: now,
+            valid_from: None,
             expires_at: Some(now - Duration::seconds(1)),
             download: false,
             photos: false,
@@ -1567,6 +1707,7 @@ mod tests {
             folder: "Anna_2024-01-01_1200".into(),
             title: String::new(),
             created_at: Utc::now() - Duration::days(10),
+            valid_from: None,
             expires_at,
             download: false,
             photos: false,
@@ -1940,6 +2081,101 @@ mod tests {
     }
 
     #[test]
+    fn valid_from_rules() {
+        let zurich = chrono::FixedOffset::east_opt(3600).unwrap();
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let at = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+        // 23:30 UTC on the 17th is already the 18th in Zurich
+        let now = at("2026-11-17T23:30:00Z");
+        assert_eq!(valid_from(&zurich, None, now).unwrap(), None);
+        // Today = at once
+        assert_eq!(
+            valid_from(&zurich, Some(day("2026-11-18")), now).unwrap(),
+            None
+        );
+        // A later day: 00:00 local time
+        assert_eq!(
+            valid_from(&zurich, Some(day("2026-12-24")), now).unwrap(),
+            Some(at("2026-12-23T23:00:00Z"))
+        );
+        // Not in the past
+        assert!(valid_from(&zurich, Some(day("2026-11-17")), now).is_err());
+        assert!(valid_from(&zurich, Some(day("2040-01-01")), now).is_err());
+        // Ends before it starts: refused; ending on the start day is fine
+        let from = valid_from(&zurich, Some(day("2026-12-24")), now).unwrap();
+        let end_23 = expiry(&zurich, None, Some(day("2026-12-23")), now).unwrap();
+        let end_24 = expiry(&zurich, None, Some(day("2026-12-24")), now).unwrap();
+        assert!(check_span(from, end_23).is_err());
+        assert!(check_span(from, end_24).is_ok());
+        assert!(check_span(from, None).is_ok());
+        assert!(check_span(None, end_23).is_ok());
+        // Pending until the start
+        let mut s = share("a", end_24);
+        s.valid_from = from;
+        assert!(s.is_pending(at("2026-12-23T22:59:59Z")));
+        assert!(!s.is_pending(at("2026-12-23T23:00:00Z")));
+        assert!(!share("b", None).is_pending(now));
+        // Request fields: missing, null and a day
+        let u: UpdateRequest = serde_json::from_str(r#"{"title":"x"}"#).unwrap();
+        assert_eq!(u.valid_from, None);
+        let u: UpdateRequest = serde_json::from_str(r#"{"valid_from":null}"#).unwrap();
+        assert_eq!(u.valid_from, Some(None));
+        let u: UpdateRequest = serde_json::from_str(r#"{"valid_from":"2026-12-24"}"#).unwrap();
+        assert_eq!(u.valid_from, Some(Some(day("2026-12-24"))));
+        let c: CreateRequest =
+            serde_json::from_str(r#"{"folder":"f","days":7,"valid_from":"2026-12-24"}"#).unwrap();
+        assert_eq!(c.valid_from, Some(day("2026-12-24")));
+        // Old links have no start
+        let old: Share = serde_json::from_str(
+            r#"{"token":"a","folder":"f","created_at":"2026-01-01T00:00:00Z","expires_at":null}"#,
+        )
+        .unwrap();
+        assert_eq!(old.valid_from, None);
+    }
+
+    #[test]
+    fn not_yet_page_in_the_visitors_language() {
+        let mut h = HeaderMap::new();
+        assert!(!visitor_english(&h));
+        h.insert(
+            header::ACCEPT_LANGUAGE,
+            HeaderValue::from_static("de-CH,de;q=0.9,en;q=0.8"),
+        );
+        assert!(!visitor_english(&h));
+        h.insert(
+            header::ACCEPT_LANGUAGE,
+            HeaderValue::from_static("en-GB,en;q=0.9,de;q=0.8"),
+        );
+        assert!(visitor_english(&h));
+        // Noon UTC is the same day in every zone from UTC-11 to UTC+11
+        let from = "2026-12-24T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(
+            not_yet_text(from, false),
+            "Dieser Link ist ab 24.12.2026 gültig."
+        );
+        assert_eq!(
+            not_yet_text(from, true),
+            "This link is valid from 24 Dec 2026."
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_link_shows_only_the_hint() {
+        let html = not_available(
+            Lookup::NotYet(Utc::now()),
+            "/face-timelapses",
+            &HeaderMap::new(),
+        );
+        assert_eq!(html.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(html.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains("ab ") && body.contains("gültig."));
+        assert!(!body.contains("<video"));
+    }
+
+    #[test]
     fn views_per_day() {
         let day = |s: &str| s.parse::<NaiveDate>().unwrap();
         let mut store = ShareStore {
@@ -2041,6 +2277,7 @@ mod tests {
             "item",
             "person",
             "created",
+            "validFrom",
             "expires",
             "protected",
             "views",
@@ -2053,6 +2290,7 @@ mod tests {
         }
         assert_eq!(json["revocable"], true);
         assert!(json["expires"].is_null());
+        assert!(json["validFrom"].is_null());
         assert_eq!(
             item_name(None, "jane_doe_2026-11-12_1430"),
             "jane doe · 2026-11-12 14:30"

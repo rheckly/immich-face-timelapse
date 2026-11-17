@@ -216,7 +216,7 @@ fn load_config() -> anyhow::Result<Config> {
     };
 
     // Warn but don't abort if config is incomplete - the server can still start
-    // but jobs will fail until IMMICH_API_KEY and IMMICH_BASE_URL are set
+    // but jobs will fail until IMMICH_API_KEY and IMMICH_URL are set
     if let Err(e) = config.validate() {
         tracing::warn!(
             "Configuration incomplete: {} - some features may not work",

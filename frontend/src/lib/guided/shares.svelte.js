@@ -112,6 +112,32 @@ export function validityBody(choice, date) {
   return { days: choice === 'null' ? null : Number(choice) };
 }
 
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/** Not valid yet: its start day ("Gültig ab", design decision 39) has not come. */
+export const isPending = (s) => !!s.valid_from && new Date(s.valid_from).getTime() > Date.now();
+
+/** Start day of a link as YYYY-MM-DD (today if it is valid already). */
+export const fromDay = (s) => (isPending(s) ? isoDay(new Date(s.valid_from)) : todayIso());
+
+/** Last valid day of a choice as YYYY-MM-DD; `null` = unlimited. Counts from today. */
+export function endDay(choice, date) {
+  if (choice === 'date') return date || null;
+  if (choice === 'null') return null;
+  const d = new Date();
+  d.setDate(d.getDate() + Number(choice));
+  return isoDay(d);
+}
+
+/** Last valid day of an existing link; `null` = unlimited. */
+export const linkEndDay = (s) => (s.expires_at ? isoDay(new Date(s.expires_at)) : null);
+
+/** A link must not end before it starts (days as YYYY-MM-DD). */
+export const spanOk = (from, end) => !from || !end || end >= from;
+
+/** "ab 24.12.2026 · " for a link that is not valid yet, else ''. */
+export const pendingPrefix = (s, t) => (isPending(s) ? `${t('valid.fromStatus', { date: formatDate(s.valid_from) })} · ` : '');
+
 export function formatDate(iso) {
   return new Date(iso).toLocaleDateString(i18n.lang === 'de' ? 'de-CH' : 'en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' });
 }

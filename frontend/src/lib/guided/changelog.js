@@ -11,6 +11,14 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.17',
+    released: false,
+    changes: [
+      { type: 'NEW', de: `Neues Feld «Gültig ab» bei geteilten Links (vorgewählt: heute): Der Link gilt ab 00:00 Lokalzeit des gewählten Tages. Vorher zeigt er nur «Dieser Link ist ab 24.12.2026 gültig.» in der Sprache des Browsers, ohne Video und ohne Aufruf zu zählen. Ein Ende vor dem Start wird abgelehnt, der Start lässt sich später ändern, die Listen zeigen «ab 24.12.2026». Die Linkliste für Smart Albums liefert dazu validFrom.`, en: `New field "Valid from" for shared links (preselected: today): the link is valid from 00:00 local time of the chosen day. Before that it only shows "This link is valid from 24 Dec 2026." in the browser's language, without the video and without counting a view. An end before the start is refused, the start can be changed later, and the lists show "from 24.12.2026". The link list for Smart Albums gives validFrom for it.` },
+      { type: 'CHG', de: `Die Adresse von Immich heisst wie in den anderen Apps der Familie IMMICH_URL. Der bisherige Name IMMICH_BASE_URL gilt weiter, wenn IMMICH_URL fehlt.`, en: `The address of Immich is called IMMICH_URL as in the other apps of the family. The former name IMMICH_BASE_URL still works when IMMICH_URL is missing.` },
+    ],
+  },
+  {
     version: '1.0.16',
     released: false,
     changes: [

@@ -113,7 +113,7 @@ services:
       # - "5001:5001" # optional: public share links (see "Sharing videos")
     environment:
       - IMMICH_API_KEY=${IMMICH_API_KEY}
-      - IMMICH_BASE_URL=http://your-immich-host:2283
+      - IMMICH_URL=http://your-immich-host:2283
       # optional login (see "Login"); without LOGIN_PASSWORD there is none
       - LOGIN_USER=${LOGIN_USER:-admin}
       - LOGIN_PASSWORD=${LOGIN_PASSWORD:-}
@@ -148,7 +148,7 @@ docker run -d \
   --name immich-face-timelapse \
   -p 5000:5000 \
   -e IMMICH_API_KEY=your-api-key \
-  -e IMMICH_BASE_URL=http://your-immich-host:2283 \
+  -e IMMICH_URL=http://your-immich-host:2283 \
   -v ./config:/app/config \
   -v ./output:/app/output \
   -v ./music:/app/music \
@@ -167,7 +167,7 @@ e.g. `"5002:5000"`, if the original already uses 5000.
 | Variable | Required | Description |
 |---|---|---|
 | `IMMICH_API_KEY` | yes | Immich API key (see above) |
-| `IMMICH_BASE_URL` | yes | Address of Immich as reachable from the container, e.g. `http://immich-server:2283` |
+| `IMMICH_URL` | yes | Address of Immich as reachable from the container, e.g. `http://immich-server:2283`. The older name `IMMICH_BASE_URL` still works when `IMMICH_URL` is not set |
 | `MUSIC_DIR` | no | Music folder inside the container (default `/app/music`) |
 | `SHARE_PORT` | no | Port of the public share listener (default `5001`) |
 | `SHARES_API_KEY` | no | Key for the link list `GET /api/internal/shares` (see Sharing); without it the list does not exist |
@@ -228,6 +228,12 @@ only delivers the share page, the video and, if allowed per link, a download of 
 `Europe/Zurich`): "Today" at the end of today, "7 days" at the end of today + 7 days, "Until date…" at the end of the
 chosen day. Changing the validity of a link counts from today the same way.
 
+**Valid from** (preselected: today) lets a link start on a later day, at 00:00 local time of the container. Before
+that day the link only shows "This link is valid from 24 Dec 2026." in the visitor's language (German or English,
+from the browser), without the video and without counting a view. "Link valid" still counts from today, and a link
+that would end before it starts is refused. The start day can be changed later; the lists show such a link as
+"from 24.12.2026".
+
 To share with people outside your network:
 
 1. publish port 5001 (and only this port) through your reverse proxy, e.g. as
@@ -246,9 +252,10 @@ value saved there replaces it, and emptying the field brings the default back.
 
 **Link list for other apps.** With the variable `SHARES_API_KEY` set, the web interface port (5000, never the share
 port) answers `GET /api/internal/shares` with header `Authorization: Bearer <SHARES_API_KEY>`: all links, newest
-first, expired ones included, as JSON `{source, version, shares: [{id, title, url, item, person, created, expires,
-protected, views, viewDays, preview, open, revocable}]}`. Immich Smart Albums uses it for its overview of shared links.
+first, expired ones included, as JSON `{source, version, shares: [{id, title, url, item, person, created, validFrom,
+expires, protected, views, viewDays, preview, open, revocable}]}`. Immich Smart Albums uses it for its overview of shared links.
 `source` is the id from the family register (`timelapse`), `open` opens the timelapse in the app (`/?open=<folder>`).
+`validFrom` is the start of validity (ISO 8601, UTC), `null` = valid at once (all links before version 1.0.17).
 `viewDays` lists the views per day, `[{"date": "2026-11-17", "views": 3}]`: the local day in the container's time
 zone (`TZ`), only days with views, newest first, the last 365 days. Views from before version 1.0.16 have no day, so
 the sum can be smaller than `views`, never larger. With the

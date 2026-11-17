@@ -5,7 +5,7 @@
   // facts as muted lines and small action buttons, the counting rule below.
   import { t, locale } from './i18n.svelte.js';
   import { formatFolderVersion } from '../utils.js';
-  import { shares, loadShares, updateShare, setShareTitle, revokeShare, deleteExpiredShares, TITLE_MAX, formatDate, copyText } from './shares.svelte.js';
+  import { shares, loadShares, updateShare, setShareTitle, revokeShare, deleteExpiredShares, TITLE_MAX, formatDate, copyText, todayIso, fromDay, linkEndDay, spanOk, pendingPrefix } from './shares.svelte.js';
   import ValiditySelect from './ValiditySelect.svelte';
 
   // folders: the output folders (for the timelapse's name); onopen(folder): open it in the history
@@ -58,9 +58,11 @@
   const videoUrl = (name) => `/output/${encodeURIComponent(name)}/${encodeURIComponent(name)}.mp4#t=1`;
   const dateTime = (iso) => `${formatDate(iso)}, ${new Date(iso).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })}`;
   function validity(s) {
-    if (!s.expires_at) return t('shares.unlimited');
+    if (!s.expires_at) return pendingPrefix(s, t) + t('shares.unlimited');
     const date = formatDate(s.expires_at);
     if (expired(s)) return t('shares.expiredOn', { date });
+    // Not valid yet: "ab 24.12.2026 · gültig bis 31.12.2026"
+    if (pendingPrefix(s, t)) return pendingPrefix(s, t) + t('share.until', { date });
     return t('shares.left', { n: Math.max(1, Math.ceil((new Date(s.expires_at).getTime() - now) / 86_400_000)), date });
   }
   const viewsText = (s) => (s.views ? t('shares.views', { n: s.views, date: dateTime(s.last_viewed_at) }) : t('shares.noViews'));
@@ -84,6 +86,17 @@
   };
   // As in Mosaik: picking a validity changes it at once (from today)
   const changeValidity = (s, body) => run(() => updateShare(s.token, s.title, body));
+  // "Gültig ab" applies at once too; the end must not lie before it
+  function changeFrom(s, e) {
+    const day = e.currentTarget.value;
+    if (!day || day === fromDay(s)) return;
+    if (!spanOk(day, linkEndDay(s))) {
+      error = t('valid.beforeStart');
+      e.currentTarget.value = fromDay(s);
+      return;
+    }
+    run(() => updateShare(s.token, s.title, { valid_from: day }));
+  }
   async function copy(s) {
     if (await copyText(s.url)) {
       copied = s.token;
@@ -142,6 +155,7 @@
             <button type="button" disabled={gone || !s.url} title={s.url ? '' : t('shares.noUrl')} onclick={() => window.open(s.url, '_blank', 'noopener')}
               >{t('shares.open')}</button
             >
+            {#if !gone}<input type="date" class="fromDay" min={todayIso()} value={fromDay(s)} disabled={busy} aria-label={t('valid.from')} title={t('valid.from')} onchange={(e) => changeFrom(s, e)} />{/if}
             <ValiditySelect label={t('shares.changeValidity')} placeholder={t('shares.changeValidity')} disabled={busy} onpick={(body) => changeValidity(s, body)} />
             <button type="button" disabled={busy || !!editing} onclick={() => startEdit(s)}>{t('shares.editTitle')}</button>
             <button type="button" disabled={busy} onclick={() => remove(s)}>{t('common.delete')}</button>
@@ -166,6 +180,7 @@
   .shareFacts { display: block; color: var(--muted); font-size: 13px; }
   .shareActions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .shareActions button, .shareActions select { width: auto; margin: 0; padding: 3px 8px; font-size: 13px; }
+  .shareActions .fromDay { width: auto; margin: 0; padding: 2px 6px; font-size: 13px; }
   .shareRow.expired > video, .shareRow.expired strong, .shareRow.expired .shareFacts { opacity: 0.55; }
   /* FT only: the timelapse's name opens it in the history */
   .titleEdit { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
