@@ -64,7 +64,6 @@
   <p class="tagline">Face timelapses from your Immich library</p>
   <h1 data-t="title">Anmelden</h1>
   <form id="form" novalidate>
-    <div class="err" id="block" role="alert" hidden></div>
     <label for="user" data-t="user">Benutzername</label><input type="text" id="user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
     <label for="pw" data-t="password">Passwort</label><input type="password" id="pw" name="password" autocomplete="current-password" required>
     <div class="err" id="wrong" role="alert" hidden></div>
@@ -81,7 +80,7 @@
         remember: 'Angemeldet bleiben (30 Tage)', submit: 'Anmelden',
         other: 'English', version: 'Version',
         wrong: 'Benutzername oder Passwort stimmt nicht.',
-        tooMany: function (n) { return 'Zu viele Versuche. Bitte in ' + n + (n === 1 ? ' Minute' : ' Minuten') + ' nochmals.'; },
+        tooMany: 'Zu viele Anmeldeversuche. Bitte in 5 Minuten wieder versuchen.',
         failed: 'Die Anmeldung hat nicht geklappt. Bitte nochmals versuchen.'
       },
       en: {
@@ -89,7 +88,7 @@
         remember: 'Stay signed in (30 days)', submit: 'Sign in',
         other: 'Deutsch', version: 'Version',
         wrong: 'Wrong username or password.',
-        tooMany: function (n) { return 'Too many attempts. Please try again in ' + n + (n === 1 ? ' minute.' : ' minutes.'); },
+        tooMany: 'Too many sign-in attempts. Please try again in 5 minutes.',
         failed: 'Signing in did not work. Please try again.'
       }
     };
@@ -101,6 +100,31 @@
     var $ = function (id) { return document.getElementById(id); };
     var version = '';
     var shown = null; // { box, text(lang) } of the visible message
+    var lockUntil = 0;  // end of a lock (ms), for the countdown on the button
+    var lockTimer = null;
+
+    // "4:59" until the lock ends
+    function left() {
+      var s = Math.max(0, Math.ceil((lockUntil - Date.now()) / 1000));
+      return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
+    }
+
+    function lock(secs) {
+      lockUntil = Date.now() + secs * 1000;
+      $('submit').disabled = true;
+      clearInterval(lockTimer);
+      lockTimer = setInterval(function () {
+        if (Date.now() >= lockUntil) {
+          clearInterval(lockTimer);
+          lockTimer = null;
+          lockUntil = 0;
+          $('submit').disabled = false;
+          hide();
+        }
+        render();
+      }, 1000);
+      render();
+    }
 
     // Only a path on this server (no open redirect)
     function nextPath() {
@@ -116,6 +140,7 @@
       for (var i = 0; i < nodes.length; i++) nodes[i].textContent = tx[nodes[i].getAttribute('data-t')];
       $('lang').textContent = tx.other;
       $('version').textContent = version ? tx.version + ' ' + version : '';
+      if (lockUntil) $('submit').textContent = tx.submit + ' (' + left() + ')';
       if (shown) shown.box.textContent = shown.text(tx);
     }
 
@@ -127,7 +152,6 @@
     }
 
     function hide() {
-      $('block').hidden = true;
       $('wrong').hidden = true;
       $('pw').classList.remove('bad');
       shown = null;
@@ -143,6 +167,7 @@
     $('form').addEventListener('submit', function (e) {
       e.preventDefault();
       var btn = $('submit');
+      if (lockUntil) return;
       btn.disabled = true;
       fetch('/api/auth/login', {
         method: 'POST',
@@ -154,8 +179,10 @@
         return res.json().catch(function () { return {}; }).then(function (data) {
           btn.disabled = false;
           if (res.status === 429) {
-            var n = Number(data.minutes) || 10;
-            show($('block'), function (tx) { return tx.tooMany(n); });
+            // Waiting time from Retry-After (seconds), else 5 minutes
+            var secs = Number(res.headers.get('Retry-After')) || Number(data.seconds) || 300;
+            show($('wrong'), function (tx) { return tx.tooMany; });
+            lock(secs);
           } else if (res.status === 401) {
             show($('wrong'), function (tx) { return tx.wrong; });
             $('pw').classList.add('bad');

@@ -16,6 +16,9 @@
 //! the cookie `family_session` for all services of the family, and a valid
 //! `family_session` from another service counts as signed in. Only while this
 //! login is on.
+//!
+//! Failed sign-ins lock the client IP for 5 minutes after the fifth, shared
+//! with the family through the state folder (see `web::lockout`).
 
 use axum::{
     extract::{ConnectInfo, Request, State},
@@ -27,14 +30,15 @@ use axum::{
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
 use crate::web::family::FamilyLogin;
+use crate::web::lockout::{self, FamilyLockout, LOCK_FAILS};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -46,9 +50,6 @@ const KEY_FILE: &str = ".session-key";
 const REMEMBER_SECS: u64 = 30 * 24 * 3600;
 /// Validity of a browser-session cookie on the server side.
 const SESSION_SECS: u64 = 7 * 24 * 3600;
-/// Failed attempts per IP within `WINDOW` before the login is blocked.
-const MAX_FAILS: usize = 5;
-const WINDOW: Duration = Duration::from_secs(10 * 60);
 
 /// User name and password from the environment, with the signing key.
 pub struct Login {
@@ -131,8 +132,8 @@ impl Login {
 pub struct Auth {
     /// `None`: login off.
     login: Option<Login>,
-    /// Failed attempts per client IP.
-    fails: Mutex<HashMap<IpAddr, Vec<Instant>>>,
+    /// Counter of failed sign-ins (shared with the family or in memory).
+    locks: FamilyLockout,
     /// Family login (design decision 21); only used while `login` is on.
     family: FamilyLogin,
 }
@@ -145,7 +146,16 @@ impl Auth {
     pub fn with_family(login: Option<Login>, family: FamilyLogin) -> Arc<Self> {
         Arc::new(Self {
             login,
-            fails: Mutex::new(HashMap::new()),
+            locks: FamilyLockout::local(),
+            family,
+        })
+    }
+
+    /// With the given counter of failed sign-ins.
+    fn with_locks(login: Option<Login>, family: FamilyLogin, locks: FamilyLockout) -> Arc<Self> {
+        Arc::new(Self {
+            login,
+            locks,
             family,
         })
     }
@@ -165,9 +175,10 @@ impl Auth {
             .unwrap_or_else(|| "admin".to_string());
         tracing::info!("Login on for user '{}'", user);
         let name = std::env::var("LOGIN_NAME").ok();
-        Self::with_family(
+        Self::with_locks(
             Some(Login::new(user, password, load_key(config_dir)).with_name(name)),
             FamilyLogin::from_env(),
+            FamilyLockout::from_env(),
         )
     }
 
@@ -196,29 +207,31 @@ impl Auth {
         self.login.is_none() || self.session_user(headers).is_some()
     }
 
-    /// Minutes until `ip` may try again, if it is blocked.
-    fn blocked(&self, ip: IpAddr, at: Instant) -> Option<u64> {
-        let mut fails = self.fails.lock().unwrap();
-        let list = fails.entry(ip).or_default();
-        list.retain(|t| at.duration_since(*t) < WINDOW);
-        if list.len() < MAX_FAILS {
-            return None;
-        }
-        let free_at = list[list.len() - MAX_FAILS] + WINDOW;
-        let secs = free_at.saturating_duration_since(at).as_secs();
-        Some(secs.div_ceil(60).max(1))
+    /// Seconds until `ip` may try again, if it is locked (5 failures, then
+    /// 5 minutes from the newest; design decision 33).
+    fn blocked(&self, ip: IpAddr, now: i64) -> Option<u64> {
+        Some(self.locks.retry_after(ip, now)).filter(|&s| s > 0)
     }
 
-    fn record_fail(&self, ip: IpAddr, at: Instant) {
-        let mut fails = self.fails.lock().unwrap();
-        fails.entry(ip).or_default().push(at);
-        // Keep the map small: drop IPs without recent failures
-        fails.retain(|_, list| list.iter().any(|t| at.duration_since(*t) < WINDOW));
+    fn record_fail(&self, ip: IpAddr, now: i64) {
+        self.locks.failed(ip, now);
     }
 
-    fn clear_fails(&self, ip: IpAddr) {
-        self.fails.lock().unwrap().remove(&ip);
+    fn clear_fails(&self, ip: IpAddr, now: i64) {
+        self.locks.succeeded(ip, now);
     }
+}
+
+/// Runs a step of the lockout off the async threads: the shared file may
+/// wait up to 2 s for its lock.
+async fn off_thread<T: Send + 'static>(
+    auth: &Arc<Auth>,
+    step: impl FnOnce(&Auth) -> T + Send + 'static,
+) -> T {
+    let auth = auth.clone();
+    tokio::task::spawn_blocking(move || step(&auth))
+        .await
+        .expect("lockout step panicked")
 }
 
 /// Read the signing key, or create it (random, mode 600). If it cannot be
@@ -313,26 +326,64 @@ fn is_proxy(ip: IpAddr) -> bool {
     }
 }
 
-/// Client IP: the last `X-Forwarded-For` entry (the one our proxy added) if
-/// the socket peer is a proxy, else the socket IP.
+/// The proxies from `TRUSTED_PROXIES` (comma list of addresses, invalid
+/// entries dropped; set but empty: none). `None` without the variable.
+fn trusted_proxies(value: Option<&str>) -> Option<HashSet<IpAddr>> {
+    value.map(|v| {
+        v.split(',')
+            .filter_map(lockout::parse_ip)
+            .map(lockout::normal)
+            .collect()
+    })
+}
+
+fn env_trusted_proxies() -> Option<&'static HashSet<IpAddr>> {
+    static TRUSTED: OnceLock<Option<HashSet<IpAddr>>> = OnceLock::new();
+    TRUSTED
+        .get_or_init(|| trusted_proxies(std::env::var("TRUSTED_PROXIES").ok().as_deref()))
+        .as_ref()
+}
+
+/// Client IP, the same for all services of the family: from a proxy,
+/// `X-Real-IP`, else the last `X-Forwarded-For` entry (the one the proxy
+/// added); from any other peer the socket IP, headers ignored.
 pub fn client_ip(peer: Option<IpAddr>, headers: &HeaderMap) -> IpAddr {
+    client_ip_with(peer, headers, env_trusted_proxies())
+}
+
+/// [`client_ip`] with the proxies of `TRUSTED_PROXIES`; without the variable
+/// any peer on this machine or in a private network counts as proxy.
+fn client_ip_with(
+    peer: Option<IpAddr>,
+    headers: &HeaderMap,
+    trusted: Option<&HashSet<IpAddr>>,
+) -> IpAddr {
     let fallback = IpAddr::from([0, 0, 0, 0]);
     let Some(peer) = peer else {
         return fallback;
     };
-    if is_proxy(peer) {
-        let forwarded = headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
-            .filter_map(|s| s.trim().parse::<IpAddr>().ok())
-            .next_back();
-        if let Some(ip) = forwarded {
-            return ip;
-        }
+    let proxy = match trusted {
+        Some(list) => list.contains(&lockout::normal(peer)),
+        None => is_proxy(peer),
+    };
+    if !proxy {
+        return peer;
     }
-    peer
+    let real = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(lockout::parse_ip);
+    if let Some(ip) = real {
+        return ip;
+    }
+    headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .next_back()
+        .and_then(lockout::parse_ip)
+        .unwrap_or(peer)
 }
 
 /// `next` as a path on this server, `/` for anything else (no open redirect).
@@ -361,7 +412,8 @@ fn is_public(path: &str) -> bool {
             | "/api/auth/logout"
             | "/api/auth/session"
             | "/api/internal/shares" // own key instead of a login (web::shares)
-    ) || path.starts_with("/brand/") // logos for the login page and link previews
+    ) || path.starts_with("/api/internal/shares/") // revoking, same key
+        || path.starts_with("/brand/") // logos for the login page and link previews
 }
 
 /// Middleware: lets signed-in requests (and everything when the login is
@@ -460,16 +512,21 @@ pub async fn login(State(auth): State<Arc<Auth>>, req: Request) -> Response {
         return Json(serde_json::json!({ "ok": true, "enabled": false })).into_response();
     };
 
-    let at = Instant::now();
-    if let Some(minutes) = auth.blocked(ip, at) {
-        tracing::warn!("Login blocked for {} ({} min)", ip, minutes);
-        return too_many(minutes);
+    let at = now() as i64;
+    if let Some(secs) = off_thread(&auth, move |a| a.blocked(ip, at)).await {
+        tracing::warn!("Login blocked for {} ({} s)", ip, secs);
+        return too_many(secs);
     }
     if !login.check(body.username.trim(), &body.password) {
-        auth.record_fail(ip, at);
         tracing::warn!("Failed login for '{}' from {}", body.username.trim(), ip);
-        if let Some(minutes) = auth.blocked(ip, at) {
-            return too_many(minutes);
+        let blocked = off_thread(&auth, move |a| {
+            a.record_fail(ip, at);
+            a.blocked(ip, at)
+        })
+        .await;
+        if let Some(secs) = blocked {
+            tracing::warn!("Login locked for {} after {} failures", ip, LOCK_FAILS);
+            return too_many(secs);
         }
         return (
             StatusCode::UNAUTHORIZED,
@@ -477,7 +534,7 @@ pub async fn login(State(auth): State<Arc<Auth>>, req: Request) -> Response {
         )
             .into_response();
     }
-    auth.clear_fails(ip);
+    off_thread(&auth, move |a| a.clear_fails(ip, at)).await;
     tracing::info!("Login of '{}' from {}", login.user, ip);
 
     let lifetime = if body.remember {
@@ -517,11 +574,19 @@ fn host(headers: &HeaderMap) -> String {
         .to_string()
 }
 
-fn too_many(minutes: u64) -> Response {
+/// 429 with the waiting time in seconds (`Retry-After`, read by the login
+/// card for its countdown); the same for every user name, so it does not
+/// tell whether a user exists.
+fn too_many(secs: u64) -> Response {
     (
         StatusCode::TOO_MANY_REQUESTS,
-        [(header::RETRY_AFTER, (minutes * 60).to_string())],
-        Json(serde_json::json!({ "error": "too_many", "minutes": minutes })),
+        [(header::RETRY_AFTER, secs.to_string())],
+        Json(serde_json::json!({
+            "error": "too_many",
+            "seconds": secs,
+            "retry_after": secs,
+            "minutes": secs.div_ceil(60),
+        })),
     )
         .into_response()
 }
@@ -673,21 +738,70 @@ mod tests {
     }
 
     #[test]
+    fn real_ip_and_trusted_proxies() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", "1.2.3.4, 5.6.7.8".parse().unwrap());
+        h.insert("x-real-ip", " fe80::1%eth0 ".parse().unwrap());
+        let proxy = ip("192.0.2.10");
+        // Without TRUSTED_PROXIES: private peers only, X-Real-IP first
+        assert_eq!(client_ip_with(Some(proxy), &h, None), proxy);
+        assert_eq!(
+            client_ip_with(Some(ip("172.18.0.5")), &h, None),
+            ip("fe80::1")
+        );
+        // With the list: exactly these addresses (also IPv4 in IPv6)
+        let list = trusted_proxies(Some(" 192.0.2.10 , nonsense,2001:db8::9")).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(client_ip_with(Some(proxy), &h, Some(&list)), ip("fe80::1"));
+        assert_eq!(
+            client_ip_with(Some(ip("::ffff:192.0.2.10")), &h, Some(&list)),
+            ip("fe80::1")
+        );
+        assert_eq!(
+            client_ip_with(Some(ip("172.18.0.5")), &h, Some(&list)),
+            ip("172.18.0.5")
+        );
+        // Invalid X-Real-IP: the last X-Forwarded-For entry
+        h.insert("x-real-ip", "unknown".parse().unwrap());
+        assert_eq!(client_ip_with(Some(proxy), &h, Some(&list)), ip("5.6.7.8"));
+        // Invalid last entry: the peer
+        h.insert("x-forwarded-for", "5.6.7.8, garbage".parse().unwrap());
+        assert_eq!(client_ip_with(Some(proxy), &h, Some(&list)), proxy);
+        // Set but empty: no proxy at all
+        let none = trusted_proxies(Some("")).unwrap();
+        assert_eq!(
+            client_ip_with(Some(ip("172.18.0.5")), &h, Some(&none)),
+            ip("172.18.0.5")
+        );
+        assert!(trusted_proxies(None).is_none());
+    }
+
+    #[test]
     fn blocks_after_five_failures() {
         let auth = Auth::new(Some(login()));
         let ip: IpAddr = "10.0.0.1".parse().unwrap();
-        let t0 = Instant::now();
+        let t0 = 1_000_000;
         for _ in 0..4 {
             auth.record_fail(ip, t0);
         }
         assert_eq!(auth.blocked(ip, t0), None);
-        auth.record_fail(ip, t0);
-        assert_eq!(auth.blocked(ip, t0), Some(10));
-        assert_eq!(
-            auth.blocked(ip, t0 + Duration::from_secs(9 * 60 + 1)),
-            Some(1)
-        );
-        assert_eq!(auth.blocked(ip, t0 + WINDOW), None);
+        let t1 = t0 + 60;
+        auth.record_fail(ip, t1);
+        // Locked for 5 minutes from the newest failure
+        assert_eq!(auth.blocked(ip, t1), Some(300));
+        assert_eq!(auth.blocked(ip, t1 + 299), Some(1));
+        assert_eq!(auth.blocked(ip, t1 + 300), None);
+        // Afterwards the count starts again
+        auth.record_fail(ip, t1 + 300);
+        assert_eq!(auth.blocked(ip, t1 + 300), None);
+        // A success forgets the failures
+        for _ in 0..4 {
+            auth.record_fail(ip, t1 + 310);
+        }
+        auth.clear_fails(ip, t1 + 310);
+        auth.record_fail(ip, t1 + 311);
+        assert_eq!(auth.blocked(ip, t1 + 311), None);
         // Other IPs are not affected
         assert_eq!(auth.blocked("10.0.0.2".parse().unwrap(), t0), None);
     }
@@ -837,6 +951,26 @@ mod tests {
             "/api/auth/login",
             None,
             r#"{"username":"roger","password":"no"}"#,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+        let wait: u64 = r.headers()[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((299..=300).contains(&wait));
+        let body = axum::body::to_bytes(r.into_body(), 1024).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["retry_after"], wait);
+        assert_eq!(v["seconds"], wait);
+        // An unknown user gets the same answer
+        let r = call(
+            &app,
+            "POST",
+            "/api/auth/login",
+            None,
+            r#"{"username":"nobody","password":"no"}"#,
         )
         .await;
         assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);

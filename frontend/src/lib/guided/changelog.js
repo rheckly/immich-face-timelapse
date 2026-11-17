@@ -11,6 +11,28 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.15',
+    released: false,
+    changes: [
+      { type: 'CHG', de: `Die Anmeldesperre gilt für die ganze Familie: Fehlversuche zählen alle Dienste gemeinsam im Ordner FAMILY_STATE_DIR (Standard /family-state), die Adresse nur als HMAC mit FAMILY_SECRET. Gesperrt wird nach 5 Fehlversuchen bis 5 Minuten nach dem letzten. Ohne Ordner oder Familien-Login zählt der Dienst wie bisher allein.`, en: `The sign-in lock applies to the whole family: all services count failed attempts together in the folder FAMILY_STATE_DIR (default /family-state), the address only as an HMAC with FAMILY_SECRET. After 5 failed attempts the lock lasts until 5 minutes after the last one. Without the folder or the family login, the service counts on its own as before.` },
+      { type: 'CHG', de: `Die Adresse für die Sperre kommt hinter einem Proxy aus X-Real-IP, sonst aus dem letzten X-Forwarded-For-Eintrag. Mit TRUSTED_PROXIES gelten nur diese Proxys.`, en: `Behind a proxy, the address for the lock comes from X-Real-IP, else from the last X-Forwarded-For entry. With TRUSTED_PROXIES only these proxies count.` },
+    ],
+  },
+  {
+    version: '1.0.14',
+    released: false,
+    changes: [
+      { type: 'NEW', de: `Smart Albums kann Freigabelinks widerrufen: DELETE /api/internal/shares/<id> mit dem Schlüssel SHARES_API_KEY, nur auf dem Port der Oberfläche. Wirkt wie «Widerrufen» in der App: Der Link ist weg, der Zeitraffer bleibt. Die Linkliste meldet dafür jeden Link mit «revocable».`, en: `Smart Albums can revoke share links: DELETE /api/internal/shares/<id> with the key SHARES_API_KEY, only on the web interface port. Works like "Revoke" in the app: the link is gone, the timelapse stays. The link list marks each link as "revocable" for this.` },
+    ],
+  },
+  {
+    version: '1.0.13',
+    released: false,
+    changes: [
+      { type: 'CHG', de: `Anmeldesperre wie in der ganzen Familie: Nach 5 Fehlversuchen ist die Anmeldung 5 Minuten gesperrt (bisher bis 10 Minuten). Die Login-Karte zeigt «Zu viele Anmeldeversuche. Bitte in 5 Minuten wieder versuchen.» über dem Knopf, und der Knopf zählt die Wartezeit herunter, z. B. «Anmelden (4:59)». Der Server liefert die Wartezeit in Sekunden (Retry-After) und verrät nicht, ob ein Benutzer existiert.`, en: `Sign-in lock as in the whole family: after 5 failed attempts, signing in is locked for 5 minutes (before: up to 10 minutes). The login card shows "Too many sign-in attempts. Please try again in 5 minutes." above the button, and the button counts the wait down, e.g. "Sign in (4:59)". The server sends the waiting time in seconds (Retry-After) and does not reveal whether a user exists.` },
+    ],
+  },
+  {
     version: '1.0.12',
     released: false,
     changes: [

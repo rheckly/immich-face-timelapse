@@ -185,6 +185,8 @@ e.g. `"5002:5000"`, if the original already uses 5000.
 | `FAMILY_SECRET` | no | Shared secret (at least 16 characters, the same in every service); turns the family login on |
 | `FAMILY_COOKIE_DOMAIN` | no | Parent domain of all services, e.g. `.example.com` |
 | `FAMILY_SSO` | no | `off` turns the family login off while the secret stays set |
+| `FAMILY_STATE_DIR` | no | Shared folder for the login lock of the family (default `/family-state`), see [Family](#family) |
+| `TRUSTED_PROXIES` | no | Comma list of reverse proxy addresses whose `X-Real-IP` / `X-Forwarded-For` count, e.g. `192.0.2.10`; empty: none. Without it, any peer in a private network counts as proxy |
 
 All optional features are simply hidden or off when their variables are missing.
 
@@ -240,9 +242,11 @@ value saved there replaces it, and emptying the field brings the default back.
 **Link list for other apps.** With the variable `SHARES_API_KEY` set, the web interface port (5000, never the share
 port) answers `GET /api/internal/shares` with header `Authorization: Bearer <SHARES_API_KEY>`: all links, newest
 first, expired ones included, as JSON `{source, version, shares: [{id, title, url, item, person, created, expires,
-protected, views, preview, open}]}`. Immich Smart Albums uses it for its overview of shared links. `source` is the id
-from the family register (`timelapse`), `open` opens the timelapse in the app (`/?open=<folder>`). The key replaces
-the login for this one address; a wrong key gives 401, without the variable the address gives 404.
+protected, views, preview, open, revocable}]}`. Immich Smart Albums uses it for its overview of shared links. `source`
+is the id from the family register (`timelapse`), `open` opens the timelapse in the app (`/?open=<folder>`). With the
+same key, `DELETE /api/internal/shares/<id>` revokes a link like **Revoke** in the app: the link is gone, the
+timelapse stays (`204`; `404` when there is no such link, so repeating it does no harm). The key replaces the login
+for these addresses; a wrong key gives 401, without the variable they give 404.
 
 Each link has a **title** (up to 120 characters), prefilled with the timelapse's name ("Timelapse – <name>") and
 changeable later under **Shared timelapses**. It is the heading of the share page, the browser tab and the link
@@ -301,13 +305,16 @@ container; a new key is created.
 How it works:
 
 - **Stay signed in** keeps the session for 30 days; without it, the session ends when the browser is closed.
-- After **5 wrong attempts within 10 minutes** from the same address, the login is locked for that address for the
-  rest of the 10 minutes.
+- After **5 wrong attempts** from the same address, the login is locked for that address until **5 minutes after
+  the last one**. The server answers `429` with `Retry-After` (seconds, also `retry_after` in the JSON); the login
+  page shows a countdown on the button. The answer is the same for every user name, so it does not tell whether a
+  user exists. With the [family login](#family), all services count the attempts together.
 - Sign out with the profile button at the top right → **Sign out**.
 - The session is a signed cookie (`HttpOnly`, `SameSite=Lax`). Behind an HTTPS reverse proxy that sends
   `X-Forwarded-Proto: https`, the cookie is also `Secure`. Use HTTPS whenever the interface is reachable from
   outside your home network, otherwise the password travels in plain text.
-- Behind a reverse proxy in your network, the address for the lock comes from `X-Forwarded-For`.
+- Behind a reverse proxy, the address for the lock comes from `X-Real-IP`, else the last `X-Forwarded-For` entry.
+  Only from the addresses in `TRUSTED_PROXIES`; without the variable, from any peer in a private network.
 - Not behind the login: the health check (`/api/health`), the login page, and the share links on port 5001.
 
 ### Family
@@ -337,12 +344,21 @@ the service icons are served without login under `/brand/icon-<id>-light.svg` an
 sets a shared cookie `family_session` for `FAMILY_COOKIE_DOMAIN`; the other services accept it, so signing in once is
 enough. Signing out removes it again. Without these variables everything works as before.
 
+**Shared login lock.** Mount one writable folder into every service at `/family-state` (or set `FAMILY_STATE_DIR`):
+then wrong attempts count for the whole family, so 5 wrong attempts spread over several services lock the address
+everywhere. The file `login-fails.json` only holds a keyed hash (HMAC with `FAMILY_SECRET`) of each address and
+the times of its last failures. The folder needs mode `0777` without sticky bit, so services with different users
+can share it. Without the folder, without the family login, or when the file cannot be written, each service
+counts on its own by the same rule.
+
 ```yaml
     environment:
       FAMILY_SECRET: ${FAMILY_SECRET}        # in .env, e.g. from: openssl rand -hex 32
       FAMILY_COOKIE_DOMAIN: .example.com
+      TRUSTED_PROXIES: 192.0.2.10            # address of your reverse proxy
     volumes:
       - ./family:/family:ro
+      - /path/to/family/state:/family-state
 ```
 
 ### Quality settings

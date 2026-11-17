@@ -4,6 +4,7 @@ pub mod analytics;
 pub mod auth;
 pub mod family;
 mod handlers;
+pub mod lockout;
 pub mod shares;
 mod state;
 mod zip_store;

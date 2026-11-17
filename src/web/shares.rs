@@ -19,7 +19,8 @@
 //!
 //! Smart Albums reads all links via `GET /api/internal/shares` on the main
 //! port (never the share port), protected by the stack variable
-//! `SHARES_API_KEY` (see [`internal_shares`]).
+//! `SHARES_API_KEY` (see [`internal_shares`]), and may revoke one with
+//! `DELETE /api/internal/shares/<id>` (see [`internal_revoke`]).
 //!
 //! Views: each share counts how often its page was opened (`views`,
 //! `last_viewed_at`). Only the HTML page counts (no video, poster or range
@@ -372,6 +373,7 @@ pub fn api_routes() -> Router<AppState> {
             patch(update_share).delete(delete_share),
         )
         .route("/api/internal/shares", get(internal_shares))
+        .route("/api/internal/shares/{id}", delete(internal_revoke))
 }
 
 /// Stack variable with the key of the link list for Smart Albums.
@@ -407,6 +409,26 @@ fn check_key(configured: &str, headers: &HeaderMap) -> KeyCheck {
     }
 }
 
+/// Answer for a refused key (404 without key, 401 for a missing or wrong
+/// one); `None` when the key fits.
+fn key_refusal(configured: &str, headers: &HeaderMap) -> Option<Response> {
+    match check_key(configured, headers) {
+        KeyCheck::Off => Some(StatusCode::NOT_FOUND.into_response()),
+        KeyCheck::Refused => Some(
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "unauthorized" })),
+            )
+                .into_response(),
+        ),
+        KeyCheck::Ok => None,
+    }
+}
+
+fn configured_key() -> String {
+    std::env::var(ENV_SHARES_API_KEY).unwrap_or_default()
+}
+
 /// One link in the list for Smart Albums (docs/shares-api.md there).
 #[derive(Serialize, Debug, PartialEq)]
 struct ListedShare {
@@ -421,6 +443,8 @@ struct ListedShare {
     views: Option<u64>,
     preview: Option<String>,
     open: String,
+    /// Smart Albums may revoke it (`DELETE /api/internal/shares/<id>`).
+    revocable: bool,
 }
 
 /// Name of the timelapse: person (or folder name) and the version stamp.
@@ -456,6 +480,7 @@ fn listed(share: &Share, person: Option<String>, public_url: &str, app_url: &str
         protected: false,
         views: Some(share.views),
         open: format!("{app_url}/?open={}", urlencoding::encode(&share.folder)),
+        revocable: true,
     }
 }
 
@@ -464,17 +489,8 @@ fn listed(share: &Share, person: Option<String>, public_url: &str, app_url: &str
 /// `Authorization: Bearer <SHARES_API_KEY>` instead of a login; without the
 /// variable the list does not exist.
 async fn internal_shares(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let key = std::env::var(ENV_SHARES_API_KEY).unwrap_or_default();
-    match check_key(&key, &headers) {
-        KeyCheck::Off => return StatusCode::NOT_FOUND.into_response(),
-        KeyCheck::Refused => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "unauthorized" })),
-            )
-                .into_response()
-        }
-        KeyCheck::Ok => {}
+    if let Some(refused) = key_refusal(&configured_key(), &headers) {
+        return refused;
     }
     let register = crate::web::family::Register::from_env();
     let app_url = register.own_url().unwrap_or_else(|| origin(&headers));
@@ -511,6 +527,26 @@ async fn internal_shares(State(state): State<AppState>, headers: HeaderMap) -> R
         "shares": list,
     }))
     .into_response()
+}
+
+/// `DELETE /api/internal/shares/{id}`: Smart Albums revokes a link (design
+/// decision 35), with the same key as the list. Like "Revoke" in the app:
+/// the link is gone, the timelapse stays. 204 when revoked, 404 when there
+/// is no such link (any more), so a repeated call does no harm.
+async fn internal_revoke(Path(id): Path<String>, headers: HeaderMap) -> Response {
+    if let Some(refused) = key_refusal(&configured_key(), &headers) {
+        return refused;
+    }
+    let _guard = LOCK.lock().await;
+    let mut store = load().await;
+    if !remove_share(&mut store, &id) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if let Err(e) = save(&store).await {
+        return e.into_response();
+    }
+    tracing::info!("Share revoked by Smart Albums");
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// All shares, expired ones included (marked `expired`, so they can be
@@ -1737,6 +1773,43 @@ mod tests {
             check_key("secret-key", &with("Bearer secret-key")),
             KeyCheck::Ok
         );
+        // Answers of the list and of revoking
+        let status = |r: Option<Response>| r.map(|r| r.status());
+        assert_eq!(
+            status(key_refusal("", &with("Bearer x"))),
+            Some(StatusCode::NOT_FOUND)
+        );
+        assert_eq!(
+            status(key_refusal("secret-key", &HeaderMap::new())),
+            Some(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(
+            status(key_refusal("secret-key", &with("Bearer wrong"))),
+            Some(StatusCode::UNAUTHORIZED)
+        );
+        assert!(key_refusal("secret-key", &with("Bearer secret-key")).is_none());
+    }
+
+    #[test]
+    fn revoking_removes_only_the_link() {
+        // The timelapse (output folder) is never touched, only the store
+        let dir = std::env::temp_dir().join(format!("ft-revoke-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("timelapse.mp4");
+        std::fs::write(&video, b"x").unwrap();
+        let mut store = ShareStore {
+            public_url: String::new(),
+            shares: vec![share("a", None), share("b", None)],
+        };
+        assert!(remove_share(&mut store, "a"));
+        let left: Vec<_> = store.shares.iter().map(|s| s.token.as_str()).collect();
+        assert_eq!(left, ["b"]);
+        // Unknown or already revoked: nothing happens (answer 404)
+        assert!(!remove_share(&mut store, "a"));
+        assert!(!remove_share(&mut store, "zzz"));
+        assert_eq!(store.shares.len(), 1);
+        assert!(video.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1783,9 +1856,11 @@ mod tests {
             "views",
             "preview",
             "open",
+            "revocable",
         ] {
             assert!(json.get(key).is_some(), "{key}");
         }
+        assert_eq!(json["revocable"], true);
         assert!(json["expires"].is_null());
         assert_eq!(
             item_name(None, "jane_doe_2026-11-12_1430"),
@@ -1799,6 +1874,17 @@ mod tests {
         let state = AppState::new(crate::config::Config::default());
         // Never on the share port
         let (status, _) = call(public_router(state.clone()), "GET", "/api/internal/shares").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(
+            public_router(state.clone()),
+            "DELETE",
+            "/api/internal/shares/abc",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // Main port without SHARES_API_KEY: revoking does not exist either
+        let main = api_routes().with_state(state);
+        let (status, _) = call(main, "DELETE", "/api/internal/shares/abc").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 

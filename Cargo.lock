@@ -1189,7 +1189,7 @@ checksum = "e7c5cedc30da3a610cac6b4ba17597bdf7152cf974e8aab3afb3d54455e371c8"
 
 [[package]]
 name = "immich-face-timelapse"
-version = "1.0.12"
+version = "1.0.15"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -1205,6 +1205,7 @@ dependencies = [
  "image 0.25.9",
  "imageproc",
  "kamadak-exif",
+ "libc",
  "ndarray 0.16.1",
  "ort",
  "rand 0.8.5",
