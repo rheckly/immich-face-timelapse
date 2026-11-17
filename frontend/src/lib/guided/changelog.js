@@ -11,6 +11,14 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.16',
+    released: false,
+    changes: [
+      { type: 'CHG', de: `Die Auswahl «Link gültig» ist in allen Marken gleich: Heute, bis Morgen, 7 Tage (vorgewählt), 30, 60 und 90 Tage, 1 Jahr, unbegrenzt und bis Datum… mit Datumsfeld. Jeder Link läuft um 23:59:59 Lokalzeit ab. Bestehende Links bleiben, wie sie sind.`, en: `The choice "Link valid" is the same in all brands: Today, Until tomorrow, 7 days (preselected), 30, 60 and 90 days, 1 year, Unlimited and Until date… with a date field. Every link ends at 23:59:59 local time. Existing links stay as they are.` },
+      { type: 'NEW', de: `Die Linkliste für Smart Albums liefert pro Link die Aufrufe pro Tag (viewDays): lokaler Tag, nur Tage mit Aufrufen, neueste zuerst, höchstens ein Jahr. Gezählt wird wie bisher ohne Bots, Vorschauen und IP-Adressen.`, en: `The link list for Smart Albums gives the views per day for each link (viewDays): local day, only days with views, newest first, at most one year. Counting works as before, without bots, previews and IP addresses.` },
+    ],
+  },
+  {
     version: '1.0.15',
     released: false,
     changes: [

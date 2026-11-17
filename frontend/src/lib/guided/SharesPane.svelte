@@ -5,7 +5,8 @@
   // facts as muted lines and small action buttons, the counting rule below.
   import { t, locale } from './i18n.svelte.js';
   import { formatFolderVersion } from '../utils.js';
-  import { shares, loadShares, updateShare, setShareTitle, revokeShare, deleteExpiredShares, DURATIONS, TITLE_MAX, formatDate, copyText } from './shares.svelte.js';
+  import { shares, loadShares, updateShare, setShareTitle, revokeShare, deleteExpiredShares, TITLE_MAX, formatDate, copyText } from './shares.svelte.js';
+  import ValiditySelect from './ValiditySelect.svelte';
 
   // folders: the output folders (for the timelapse's name); onopen(folder): open it in the history
   let { folders = [], onopen } = $props();
@@ -63,7 +64,6 @@
     return t('shares.left', { n: Math.max(1, Math.ceil((new Date(s.expires_at).getTime() - now) / 86_400_000)), date });
   }
   const viewsText = (s) => (s.views ? t('shares.views', { n: s.views, date: dateTime(s.last_viewed_at) }) : t('shares.noViews'));
-  const durLabel = (d) => (d === null ? t('share.forever') : d === 1 ? t('share.day') : t('share.days', { n: d }));
 
   async function run(fn) {
     busy = true;
@@ -83,11 +83,7 @@
     if (confirm(t('shares.confirmExpired', { n: nExpired }))) run(deleteExpiredShares);
   };
   // As in Mosaik: picking a validity changes it at once (from today)
-  function changeValidity(s, e) {
-    const v = e.currentTarget.value;
-    e.currentTarget.value = '';
-    if (v !== '') run(() => updateShare(s.token, s.title, v === 'null' ? null : Number(v)));
-  }
+  const changeValidity = (s, body) => run(() => updateShare(s.token, s.title, body));
   async function copy(s) {
     if (await copyText(s.url)) {
       copied = s.token;
@@ -146,10 +142,7 @@
             <button type="button" disabled={gone || !s.url} title={s.url ? '' : t('shares.noUrl')} onclick={() => window.open(s.url, '_blank', 'noopener')}
               >{t('shares.open')}</button
             >
-            <select aria-label={t('shares.changeValidity')} disabled={busy} onchange={(e) => changeValidity(s, e)}>
-              <option value="">{t('shares.changeValidity')}</option>
-              {#each DURATIONS as d (d)}<option value={String(d)}>{durLabel(d)}</option>{/each}
-            </select>
+            <ValiditySelect label={t('shares.changeValidity')} placeholder={t('shares.changeValidity')} disabled={busy} onpick={(body) => changeValidity(s, body)} />
             <button type="button" disabled={busy || !!editing} onclick={() => startEdit(s)}>{t('shares.editTitle')}</button>
             <button type="button" disabled={busy} onclick={() => remove(s)}>{t('common.delete')}</button>
           </div>

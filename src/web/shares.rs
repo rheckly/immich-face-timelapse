@@ -26,6 +26,9 @@
 //! `last_viewed_at`). Only the HTML page counts (no video, poster or range
 //! requests, no HEAD), not bots or link previews, and the same address only
 //! once per 30 minutes. Addresses are kept in memory for that, never stored.
+//! Each view also counts for its local day (`view_days`, time zone of the
+//! container, the last 365 days), for `viewDays` in the list for Smart
+//! Albums (design decision 37).
 
 use crate::config::CONFIG_PATH;
 use crate::web::state::{validate_path_component, AppState};
@@ -37,8 +40,9 @@ use axum::{
     routing::{delete, get, patch, put},
     Router,
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -99,6 +103,39 @@ pub struct Share {
     /// When the share page was last opened.
     #[serde(default)]
     pub last_viewed_at: Option<DateTime<Utc>>,
+    /// Views per local day (the last [`VIEW_DAYS`] days); views from before
+    /// 1.0.16 have no day.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub view_days: BTreeMap<NaiveDate, u64>,
+}
+
+/// Days of views kept per share (Smart Albums keeps a year).
+const VIEW_DAYS: i64 = 365;
+
+/// Whether `day` is within the last [`VIEW_DAYS`] days up to `today`.
+fn recent_day(day: NaiveDate, today: NaiveDate) -> bool {
+    day > today - Duration::days(VIEW_DAYS)
+}
+
+/// One day in `viewDays` (docs/shares-api.md in Smart Albums).
+#[derive(Serialize, Debug, PartialEq)]
+struct ViewDay {
+    date: NaiveDate,
+    views: u64,
+}
+
+/// Days with views, newest first, the last [`VIEW_DAYS`] days only.
+fn view_days(days: &BTreeMap<NaiveDate, u64>, today: NaiveDate) -> Vec<ViewDay> {
+    days.iter()
+        .rev()
+        .filter(|(&d, &v)| v > 0 && recent_day(d, today))
+        .map(|(&date, &views)| ViewDay { date, views })
+        .collect()
+}
+
+/// Today in the time zone of the container (`TZ`).
+fn local_today() -> NaiveDate {
+    chrono::Local::now().date_naive()
 }
 
 impl Share {
@@ -285,18 +322,48 @@ fn normalize_url(url: &str) -> Result<String, String> {
     Ok(url)
 }
 
-fn expiry(
+/// End of `day` (23:59:59) in the time zone `tz`, in UTC.
+fn day_end<Tz: TimeZone>(tz: &Tz, day: NaiveDate) -> DateTime<Utc> {
+    let end = day.and_time(NaiveTime::from_hms_opt(23, 59, 59).unwrap_or_default());
+    match tz.from_local_datetime(&end).latest() {
+        Some(t) => t.with_timezone(&Utc),
+        // 23:59:59 skipped by a clock change: an hour earlier
+        None => tz
+            .from_local_datetime(&(end - Duration::hours(1)))
+            .latest()
+            .map_or_else(|| end.and_utc(), |t| t.with_timezone(&Utc)),
+    }
+}
+
+/// Validity of a link (design decision 38): `days` 0 = end of today, 1 = end
+/// of tomorrow, N = end of today + N days; `until` = end of that day (from
+/// today on); neither = unlimited. Days end at 23:59:59 in `tz`.
+fn expiry<Tz: TimeZone>(
+    tz: &Tz,
     days: Option<u32>,
+    until: Option<NaiveDate>,
     now: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, (StatusCode, String)> {
-    match days {
-        None => Ok(None),
-        Some(d) if d == 0 || d > MAX_DAYS => Err((
-            StatusCode::BAD_REQUEST,
-            format!("days must be between 1 and {MAX_DAYS}"),
-        )),
-        Some(d) => Ok(Some(now + Duration::days(i64::from(d)))),
-    }
+    let today = now.with_timezone(tz).date_naive();
+    let last = today + Duration::days(i64::from(MAX_DAYS));
+    let day = match (until, days) {
+        (Some(d), _) if d < today || d > last => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("until must be between {today} and {last}"),
+            ))
+        }
+        (Some(d), _) => d,
+        (None, None) => return Ok(None),
+        (None, Some(d)) if d > MAX_DAYS => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("days must be between 0 and {MAX_DAYS}"),
+            ))
+        }
+        (None, Some(d)) => today + Duration::days(i64::from(d)),
+    };
+    Ok(Some(day_end(tz, day)))
 }
 
 fn video_path(output_dir: &std::path::Path, folder: &str) -> PathBuf {
@@ -441,6 +508,9 @@ struct ListedShare {
     expires: Option<DateTime<Utc>>,
     protected: bool,
     views: Option<u64>,
+    /// Views per local day, newest first (design decision 37).
+    #[serde(rename = "viewDays")]
+    view_days: Vec<ViewDay>,
     preview: Option<String>,
     open: String,
     /// Smart Albums may revoke it (`DELETE /api/internal/shares/<id>`).
@@ -479,6 +549,7 @@ fn listed(share: &Share, person: Option<String>, public_url: &str, app_url: &str
         expires: share.expires_at,
         protected: false,
         views: Some(share.views),
+        view_days: view_days(&share.view_days, local_today()),
         open: format!("{app_url}/?open={}", urlencoding::encode(&share.folder)),
         revocable: true,
     }
@@ -611,8 +682,11 @@ pub struct CreateRequest {
     pub folder: String,
     #[serde(default)]
     pub title: String,
-    /// Validity in days, `None` = until revoked.
+    /// Validity in days from today (0 = today), `None` = until revoked.
     pub days: Option<u32>,
+    /// Valid until the end of this day (instead of `days`).
+    #[serde(default)]
+    pub until: Option<NaiveDate>,
     #[serde(default)]
     pub download: bool,
     #[serde(default)]
@@ -641,11 +715,12 @@ async fn create_share(
         folder: req.folder,
         title: clean_title(&req.title),
         created_at: now,
-        expires_at: expiry(req.days, now)?,
+        expires_at: expiry(&chrono::Local, req.days, req.until, now)?,
         download: req.download,
         photos: req.photos,
         views: 0,
         last_viewed_at: None,
+        view_days: BTreeMap::new(),
     };
     let _guard = LOCK.lock().await;
     let mut store = load().await;
@@ -659,9 +734,12 @@ async fn create_share(
 #[derive(Deserialize)]
 pub struct UpdateRequest {
     pub title: Option<String>,
-    /// New validity counted from now; `null` = until revoked, missing = keep.
+    /// New validity counted from today; `null` = until revoked, missing = keep.
     #[serde(default, deserialize_with = "present")]
     pub days: Option<Option<u32>>,
+    /// New validity until the end of this day (instead of `days`).
+    #[serde(default)]
+    pub until: Option<NaiveDate>,
     pub download: Option<bool>,
     pub photos: Option<bool>,
 }
@@ -676,9 +754,10 @@ async fn update_share(
     Json(req): Json<UpdateRequest>,
 ) -> Result<Json<ShareInfo>, (StatusCode, String)> {
     let now = Utc::now();
-    let expires_at = match req.days {
-        Some(days) => Some(expiry(days, now)?),
-        None => None,
+    let expires_at = match (req.until, req.days) {
+        (Some(until), _) => Some(expiry(&chrono::Local, None, Some(until), now)?),
+        (None, Some(days)) => Some(expiry(&chrono::Local, days, None, now)?),
+        (None, None) => None,
     };
     let _guard = LOCK.lock().await;
     let mut store = load().await;
@@ -800,12 +879,15 @@ fn first_view(
     true
 }
 
-/// Adds one view to the share; `false` when it is gone.
-fn add_view(store: &mut ShareStore, token: &str, now: DateTime<Utc>) -> bool {
+/// Adds one view to the share, also for the local day `today`; `false`
+/// when it is gone.
+fn add_view(store: &mut ShareStore, token: &str, now: DateTime<Utc>, today: NaiveDate) -> bool {
     match store.shares.iter_mut().find(|s| s.token == token) {
         Some(s) => {
             s.views += 1;
             s.last_viewed_at = Some(now);
+            *s.view_days.entry(today).or_default() += 1;
+            s.view_days.retain(|&d, _| recent_day(d, today));
             true
         }
         None => false,
@@ -832,7 +914,7 @@ async fn record_view(token: &str, method: &Method, headers: &HeaderMap, peer: Op
     }
     let _guard = LOCK.lock().await;
     let mut store = load().await;
-    if add_view(&mut store, token, Utc::now()) {
+    if add_view(&mut store, token, Utc::now(), local_today()) {
         if let Err((_, e)) = save(&store).await {
             tracing::warn!("Cannot count share view: {e}");
         }
@@ -1428,9 +1510,20 @@ mod tests {
     #[test]
     fn expiry_rules() {
         let now = Utc::now();
-        assert_eq!(expiry(None, now).unwrap(), None);
-        assert_eq!(expiry(Some(7), now).unwrap(), Some(now + Duration::days(7)));
-        assert!(expiry(Some(0), now).is_err());
+        let utc = Utc;
+        let today = now.date_naive();
+        let end = |d: i64| Some(day_end(&utc, today + Duration::days(d)));
+        assert_eq!(expiry(&utc, None, None, now).unwrap(), None);
+        assert_eq!(expiry(&utc, Some(0), None, now).unwrap(), end(0));
+        assert_eq!(expiry(&utc, Some(1), None, now).unwrap(), end(1));
+        assert_eq!(expiry(&utc, Some(7), None, now).unwrap(), end(7));
+        assert_eq!(expiry(&utc, Some(365), None, now).unwrap(), end(365));
+        assert!(expiry(&utc, Some(MAX_DAYS + 1), None, now).is_err());
+        // until wins over days, from today on
+        let until = today + Duration::days(3);
+        assert_eq!(expiry(&utc, Some(7), Some(until), now).unwrap(), end(3));
+        assert_eq!(expiry(&utc, None, Some(today), now).unwrap(), end(0));
+        assert!(expiry(&utc, None, Some(today - Duration::days(1)), now).is_err());
         let s = Share {
             token: new_token(),
             folder: "a".into(),
@@ -1441,6 +1534,7 @@ mod tests {
             photos: false,
             views: 0,
             last_viewed_at: None,
+            view_days: BTreeMap::new(),
         };
         assert_eq!(
             download_name(&Share {
@@ -1478,6 +1572,7 @@ mod tests {
             photos: false,
             views: 0,
             last_viewed_at: None,
+            view_days: BTreeMap::new(),
         }
     }
 
@@ -1575,9 +1670,11 @@ mod tests {
             public_url: String::new(),
             shares: vec![share("a", None)],
         };
-        assert!(add_view(&mut store, "a", now));
-        assert!(add_view(&mut store, "a", now));
-        assert!(!add_view(&mut store, "zz", now));
+        let today = local_today();
+        assert!(add_view(&mut store, "a", now, today));
+        assert!(add_view(&mut store, "a", now, today));
+        assert!(!add_view(&mut store, "zz", now, today));
+        assert_eq!(store.shares[0].view_days[&today], 2);
         assert_eq!(store.shares[0].views, 2);
         assert_eq!(store.shares[0].last_viewed_at, Some(now));
         // Old shares without the fields load with 0 views
@@ -1587,6 +1684,7 @@ mod tests {
         .unwrap();
         assert_eq!(old.views, 0);
         assert_eq!(old.last_viewed_at, None);
+        assert!(old.view_days.is_empty());
         let json = serde_json::to_value(info(store.shares[0].clone(), "")).unwrap();
         assert_eq!(json["views"], 2);
         assert!(json["last_viewed_at"].is_string());
@@ -1813,6 +1911,98 @@ mod tests {
     }
 
     #[test]
+    fn validity_ends_at_local_midnight() {
+        // Zurich in winter is UTC+1, in summer UTC+2
+        let zurich = chrono::FixedOffset::east_opt(3600).unwrap();
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let at = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(
+            day_end(&zurich, day("2026-11-17")),
+            at("2026-11-17T22:59:59Z")
+        );
+        // 23:30 UTC is already the 18th in Zurich: "today" is the 18th
+        let now = at("2026-11-17T23:30:00Z");
+        assert_eq!(
+            expiry(&zurich, Some(0), None, now).unwrap(),
+            Some(at("2026-11-18T22:59:59Z"))
+        );
+        assert_eq!(
+            expiry(&zurich, Some(7), None, now).unwrap(),
+            Some(at("2026-11-25T22:59:59Z"))
+        );
+        assert!(expiry(&zurich, None, Some(day("2026-11-17")), now).is_err());
+        // The request fields
+        let r: CreateRequest =
+            serde_json::from_str(r#"{"folder":"f","days":null,"until":"2026-12-24"}"#).unwrap();
+        assert_eq!(r.until, Some(day("2026-12-24")));
+        let u: UpdateRequest = serde_json::from_str(r#"{"days":null}"#).unwrap();
+        assert_eq!((u.days, u.until), (Some(None), None));
+    }
+
+    #[test]
+    fn views_per_day() {
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let mut store = ShareStore {
+            public_url: String::new(),
+            shares: vec![share("a", None)],
+        };
+        // 2 views before 1.0.16 have no day
+        store.shares[0].views = 2;
+        let now = Utc::now();
+        add_view(&mut store, "a", now, day("2025-11-17"));
+        add_view(&mut store, "a", now, day("2026-11-15"));
+        add_view(&mut store, "a", now, day("2026-11-15"));
+        add_view(&mut store, "a", now, day("2026-11-17"));
+        let s = &store.shares[0];
+        assert_eq!(s.views, 6);
+        // The day a year back went with the newer ones
+        assert_eq!(s.view_days.len(), 2);
+        let today = day("2026-11-17");
+        assert_eq!(
+            view_days(&s.view_days, today),
+            vec![
+                ViewDay {
+                    date: day("2026-11-17"),
+                    views: 1
+                },
+                ViewDay {
+                    date: day("2026-11-15"),
+                    views: 2
+                },
+            ]
+        );
+        // Never more than views
+        let sum: u64 = view_days(&s.view_days, today).iter().map(|d| d.views).sum();
+        assert!(sum <= s.views);
+        // Older than 365 days and empty days are not listed
+        let mut old = BTreeMap::new();
+        old.insert(day("2025-11-17"), 4);
+        old.insert(day("2025-11-18"), 3);
+        old.insert(day("2026-01-01"), 0);
+        assert_eq!(
+            view_days(&old, today),
+            vec![ViewDay {
+                date: day("2025-11-18"),
+                views: 3
+            }]
+        );
+        // JSON as in docs/shares-api.md of Smart Albums
+        let json = serde_json::to_value(view_days(&s.view_days, today)).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!([
+                {"date": "2026-11-17", "views": 1},
+                {"date": "2026-11-15", "views": 2}
+            ])
+        );
+        // Stored as a map of days, round trip
+        let stored = serde_json::to_string(&store.shares[0]).unwrap();
+        assert!(stored.contains(r#""view_days":{"2026-11-15":2,"2026-11-17":1}"#));
+        let back: Share = serde_json::from_str(&stored).unwrap();
+        assert_eq!(back.view_days, store.shares[0].view_days);
+    }
+
+    #[test]
     fn listed_share_fields() {
         let mut s = share("abc", None);
         s.views = 3;
@@ -1854,6 +2044,7 @@ mod tests {
             "expires",
             "protected",
             "views",
+            "viewDays",
             "preview",
             "open",
             "revocable",

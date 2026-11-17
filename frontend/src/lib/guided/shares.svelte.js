@@ -38,14 +38,15 @@ const isExpired = (s) => !!s.expires_at && new Date(s.expires_at).getTime() <= D
 export const sharesOf = (folder) =>
   shares.list.filter((s) => s.folder === folder && !isExpired(s)).sort((a, b) => b.created_at.localeCompare(a.created_at));
 
-export async function createShare(folder, title, days, download = false, photos = false) {
-  const s = await call(API.shares, 'POST', { folder, title, days, download, photos });
+/** `validity`: from validityBody(), `{ days }` or `{ until }`. */
+export async function createShare(folder, title, validity, download = false, photos = false) {
+  const s = await call(API.shares, 'POST', { folder, title, ...validity, download, photos });
   shares.list = [...shares.list, s];
   return s;
 }
 
-export async function updateShare(token, title, days) {
-  const s = await call(`${API.shares}/${token}`, 'PATCH', { title, days });
+export async function updateShare(token, title, validity) {
+  const s = await call(`${API.shares}/${token}`, 'PATCH', { title, ...validity });
   shares.list = shares.list.map((x) => (x.token === token ? s : x));
 }
 
@@ -82,8 +83,34 @@ export async function setPublicUrl(url) {
   await loadShares(); // links get their new address
 }
 
-/** Validity choices in days; null = until revoked. */
-export const DURATIONS = [1, 7, 30, 90, 365, null];
+/**
+ * Choices of "Link gültig", the same in all brands (design decision 38): days
+ * from today (0 = today, 1 = tomorrow), 'null' = unlimited, 'date' = until a
+ * chosen day. Every link ends at 23:59:59 local time of the server.
+ */
+export const VALIDITY = ['0', '1', '7', '30', '60', '90', '365', 'null', 'date'];
+export const VALIDITY_DEFAULT = '7';
+
+export function validityLabel(choice, t) {
+  if (choice === '0') return t('valid.today');
+  if (choice === '1') return t('valid.tomorrow');
+  if (choice === '365') return t('valid.year');
+  if (choice === 'null') return t('valid.unlimited');
+  if (choice === 'date') return t('valid.date');
+  return t('valid.days', { n: Number(choice) });
+}
+
+/** Today as YYYY-MM-DD in the browser (earliest day for "bis Datum…"). */
+export function todayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** Body fields for a choice; `null` while "bis Datum…" has no day yet. */
+export function validityBody(choice, date) {
+  if (choice === 'date') return date ? { until: date } : null;
+  return { days: choice === 'null' ? null : Number(choice) };
+}
 
 export function formatDate(iso) {
   return new Date(iso).toLocaleDateString(i18n.lang === 'de' ? 'de-CH' : 'en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' });

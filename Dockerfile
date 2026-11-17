@@ -46,7 +46,9 @@ COPY --from=frontend-build /app/frontend/dist/ /dist/
 # Stage 3: Runtime image
 # (Montserrat comes as OTF and TTF: only the TTF is kept, without Alternates)
 FROM ubuntu:24.04
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# tzdata: TZ (e.g. Europe/Zurich) for the local day of share views
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    tzdata \
     ffmpeg \
     libdlib19.1 \
     libatlas3-base \

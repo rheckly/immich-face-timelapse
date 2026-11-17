@@ -223,6 +223,11 @@ Put audio files into the music folder or upload them in the UI. You can:
 Finished videos can be shared with private links. Shared links are served on a **separate port** (`5001`), which
 only delivers the share page, the video and, if allowed per link, a download of the video and photos.
 
+**Link valid** offers, as in all apps of the family: Today · Until tomorrow · 7 days (preselected) · 30 · 60 · 90 days ·
+1 year · Unlimited · Until date…. A link always ends at 23:59:59 local time of the container (`TZ`, e.g.
+`Europe/Zurich`): "Today" at the end of today, "7 days" at the end of today + 7 days, "Until date…" at the end of the
+chosen day. Changing the validity of a link counts from today the same way.
+
 To share with people outside your network:
 
 1. publish port 5001 (and only this port) through your reverse proxy, e.g. as
@@ -242,8 +247,11 @@ value saved there replaces it, and emptying the field brings the default back.
 **Link list for other apps.** With the variable `SHARES_API_KEY` set, the web interface port (5000, never the share
 port) answers `GET /api/internal/shares` with header `Authorization: Bearer <SHARES_API_KEY>`: all links, newest
 first, expired ones included, as JSON `{source, version, shares: [{id, title, url, item, person, created, expires,
-protected, views, preview, open, revocable}]}`. Immich Smart Albums uses it for its overview of shared links. `source`
-is the id from the family register (`timelapse`), `open` opens the timelapse in the app (`/?open=<folder>`). With the
+protected, views, viewDays, preview, open, revocable}]}`. Immich Smart Albums uses it for its overview of shared links.
+`source` is the id from the family register (`timelapse`), `open` opens the timelapse in the app (`/?open=<folder>`).
+`viewDays` lists the views per day, `[{"date": "2026-11-17", "views": 3}]`: the local day in the container's time
+zone (`TZ`), only days with views, newest first, the last 365 days. Views from before version 1.0.16 have no day, so
+the sum can be smaller than `views`, never larger. With the
 same key, `DELETE /api/internal/shares/<id>` revokes a link like **Revoke** in the app: the link is gone, the
 timelapse stays (`204`; `404` when there is no such link, so repeating it does no harm). The key replaces the login
 for these addresses; a wrong key gives 401, without the variable they give 404.
@@ -259,7 +267,8 @@ The box **Shared timelapses** (below Settings) lists all links with their validi
 open, extend or delete them; deleted and expired links only show a "link not valid" page. A view is counted when
 someone opens the share page: video streaming, the poster image, HEAD requests, bots and link previews (WhatsApp,
 Slack, Telegram, Facebook, Discord and the like) do not count, and the same address counts only once per 30 minutes.
-Only the number and the time of the last view are stored, no IP addresses or browser details.
+Only the number, the views per day (one year) and the time of the last view are stored, no IP addresses or browser
+details.
 
 ### Login
 
