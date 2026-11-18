@@ -911,6 +911,22 @@ mod tests {
         assert_eq!(v["user"], "roger");
         // Without LOGIN_NAME the user name is the display name
         assert_eq!(v["name"], "roger");
+
+        // Signed in, the login page leads straight on (decision 42: "Back"
+        // after the login never shows the form again)
+        let res = call(&app, "GET", "/login", Some(cookie), "").await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(res.headers()[header::LOCATION], "/");
+        let res = call(
+            &app,
+            "GET",
+            "/login?next=%2Foutput%2Fx.mp4",
+            Some(cookie),
+            "",
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(res.headers()[header::LOCATION], "/output/x.mp4");
     }
 
     #[tokio::test]

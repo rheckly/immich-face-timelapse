@@ -11,6 +11,13 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.20',
+    released: false,
+    changes: [
+      { type: 'FIX', de: `«Zurück» nach der Anmeldung zeigt nie mehr das Anmeldeformular: Die Anmeldeseite bleibt nicht im Verlauf, auch nicht nach dem Abmelden oder einer abgelaufenen Sitzung, und prüft die Sitzung erneut, wenn der Browser sie aus dem Speicher zurückholt (iPhone).`, en: `"Back" after signing in never shows the login form again: the login page does not stay in the history, also not after signing out or an expired session, and checks the session again when the browser restores it from memory (iPhone).` },
+    ],
+  },
+  {
     version: '1.0.19',
     released: false,
     changes: [

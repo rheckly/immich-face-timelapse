@@ -198,15 +198,21 @@
     });
 
     // Already signed in, or login off: straight on. Else show the version.
-    fetch('/api/auth/session', { credentials: 'same-origin' })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (s) {
-        if (!s) return;
-        if (!s.enabled || s.user) { location.replace(nextPath()); return; }
-        version = String(s.version || '').replace(/^v/, '');
-        render();
-      })
-      .catch(function () {});
+    function checkSession() {
+      fetch('/api/auth/session', { credentials: 'same-origin', cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (s) {
+          if (!s) return;
+          if (!s.enabled || s.user) { location.replace(nextPath()); return; }
+          version = String(s.version || '').replace(/^v/, '');
+          render();
+        })
+        .catch(function () {});
+    }
+    checkSession();
+    // "Back" may restore this page from the browser's memory (iPhone) without
+    // loading it: check again so a signed-in visitor never sees the form (decision 42)
+    window.addEventListener('pageshow', function (e) { if (e.persisted) checkSession(); });
 
     render();
     $('user').focus();

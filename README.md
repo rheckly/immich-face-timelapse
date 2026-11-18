@@ -326,6 +326,8 @@ How it works:
   page shows a countdown on the button. The answer is the same for every user name, so it does not tell whether a
   user exists. With the [family login](#family), all services count the attempts together.
 - Sign out with the profile button at the top right → **Sign out**.
+- The login page does not stay in the browser history: after signing in, **Back** never shows the form again, and
+  `/login` with a valid session leads straight on.
 - The session is a signed cookie (`HttpOnly`, `SameSite=Lax`). Behind an HTTPS reverse proxy that sends
   `X-Forwarded-Proto: https`, the cookie is also `Secure`. Use HTTPS whenever the interface is reachable from
   outside your home network, otherwise the password travels in plain text.

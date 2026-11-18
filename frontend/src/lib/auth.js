@@ -6,10 +6,14 @@
 
 const LOGIN = '/login';
 
-/** Send the browser to the login page, back to the current page afterwards. */
+/**
+ * Send the browser to the login page, back to the current page afterwards.
+ * `replace`: the page without a session does not stay in the history, so
+ * "Back" after the login never lands on it (decision 42).
+ */
 export function toLogin() {
   const here = location.pathname + location.search + location.hash;
-  location.assign(here === '/' ? LOGIN : `${LOGIN}?next=${encodeURIComponent(here)}`);
+  location.replace(here === '/' ? LOGIN : `${LOGIN}?next=${encodeURIComponent(here)}`);
 }
 
 /** Wrap window.fetch: a 401 from /api (except the login API) leads to the login page. */
@@ -45,6 +49,6 @@ export async function logout() {
   try {
     await fetch('/api/auth/logout', { method: 'POST' });
   } finally {
-    location.assign(LOGIN);
+    location.replace(LOGIN);
   }
 }
