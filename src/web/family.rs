@@ -4,7 +4,8 @@
 //!
 //! Register: one file `family.json` (`FAMILY_FILE`, default
 //! `/family/family.json`), mounted read-only into every container. A list of
-//! `{"id", "name", "url", "new_path", "enabled"}`. Missing or broken file: no
+//! `{"id", "name", "claim", "url", "new_path", "enabled"}` (`claim`: the English
+//! brand line, optional, design decision 41). Missing or broken file: no
 //! switcher, no error. Invalid entries are skipped one by one. The file is
 //! read again on every request.
 //!
@@ -45,6 +46,8 @@ pub const OWN_ID: &str = "timelapse";
 pub struct Service {
     pub id: String,
     pub name: String,
+    /// English brand line under the name; `None` = the page uses its own value
+    pub claim: Option<String>,
     pub url: String,
     pub new_path: String,
 }
@@ -87,9 +90,16 @@ fn entry(raw: &Value) -> Option<Service> {
     if !matches!(obj.get("enabled"), None | Some(Value::Bool(true))) {
         return None;
     }
+    let claim = obj
+        .get("claim")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(|c| c.chars().take(120).collect());
     Some(Service {
         id: id.to_string(),
         name: name.to_string(),
+        claim,
         url: url.trim_end_matches('/').to_string(),
         new_path: new_path.to_string(),
     })
@@ -371,7 +381,7 @@ mod tests {
     fn valid_disabled_and_invalid_entries() {
         let text = r#"[
           {"id":"mosaik","name":"Immich Mosaik","url":"https://mosaik.example.com/","new_path":"/","enabled":true},
-          {"id":"collage","name":" Immich Collage ","url":"https://collage.example.com"},
+          {"id":"collage","name":" Immich Collage ","claim":" Photo collages from your Immich library ","url":"https://collage.example.com"},
           {"id":"reels","name":"Immich Reels","url":"https://reels.example","enabled":false},
           {"id":"smart","name":"Smart","url":"https://smart.example","enabled":"yes"},
           {"id":"Bad","name":"x","url":"https://a.example"},
@@ -393,11 +403,27 @@ mod tests {
             Service {
                 id: "collage".into(),
                 name: "Immich Collage".into(),
+                claim: Some("Photo collages from your Immich library".into()),
                 url: "https://collage.example.com".into(),
                 new_path: "/".into()
             }
         );
         assert_eq!(list[0].url, "https://mosaik.example.com");
+        assert_eq!(list[0].claim, None);
+    }
+
+    #[test]
+    fn claim_missing_empty_or_not_text() {
+        let text = r#"[
+          {"id":"a","name":"A","url":"https://a.example","claim":"  "},
+          {"id":"b","name":"B","url":"https://b.example","claim":42},
+          {"id":"c","name":"C","url":"https://c.example","claim":"Share your moments"}
+        ]"#;
+        let list = parse_register(text.as_bytes());
+        let claims: Vec<_> = list.iter().map(|s| s.claim.as_deref()).collect();
+        assert_eq!(claims, [None, None, Some("Share your moments")]);
+        let json = serde_json::to_value(&list[2]).unwrap();
+        assert_eq!(json["claim"], "Share your moments");
     }
 
     #[test]

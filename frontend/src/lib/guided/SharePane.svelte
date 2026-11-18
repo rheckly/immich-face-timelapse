@@ -2,6 +2,7 @@
   // Share panel (right of the result): new link with validity, active links
   // of this video with copy, change validity and revoke.
   import { t } from './i18n.svelte.js';
+  import CopyLink from './CopyLink.svelte';
   import { shares, sharesOf, createShare, updateShare, setShareDownload, revokeShare, setPublicUrl, VALIDITY_DEFAULT, validityBody, TITLE_MAX, formatDate, copyText, todayIso, fromDay, endDay, spanOk, pendingPrefix } from './shares.svelte.js';
   import ValiditySelect from './ValiditySelect.svelte';
 
@@ -58,10 +59,11 @@
     if (confirm(t('share.revokeConfirm'))) run(() => revokeShare(s.token));
   };
   const saveUrl = () => run(() => setPublicUrl(urlText));
+  // "Create and copy link": the copy symbol of the new link shows the tick
   async function copy(s) {
     if (await copyText(s.url)) {
       copied = s.token;
-      setTimeout(() => copied === s.token && (copied = ''), 2000);
+      setTimeout(() => copied === s.token && (copied = ''), 1500);
     }
   }
 </script>
@@ -117,9 +119,11 @@
       <strong>{s.title || defaultTitle || t('share.untitled')}</strong>
       <span class="muted small">{t('share.created', { date: formatDate(s.created_at) })} · {untilText(s)}</span>
       {#if s.url}
-        <input type="text" readonly value={s.url} onfocus={(e) => e.currentTarget.select()} aria-label={t('share.link')} />
+        <div class="urlRow">
+          <input type="text" readonly value={s.url} onfocus={(e) => e.currentTarget.select()} aria-label={t('share.link')} />
+          <CopyLink url={s.url} done={copied === s.token} />
+        </div>
         <div class="btnRow">
-          <button type="button" class="btn primary" onclick={() => copy(s)}>{copied === s.token ? t('share.copied') : t('share.copy')}</button>
           <a class="btn" href={s.url} target="_blank" rel="noopener">{t('share.open')}</a>
         </div>
       {:else}
@@ -189,6 +193,15 @@
   .link input {
     width: 100%;
     box-sizing: border-box;
+  }
+  .urlRow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .urlRow input {
+    flex: 1 1 auto;
+    min-width: 0;
   }
   .err {
     color: var(--err);

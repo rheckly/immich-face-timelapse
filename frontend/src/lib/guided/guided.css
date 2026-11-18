@@ -409,5 +409,5 @@
 .guided .famText { flex: 1; min-width: 0; }
 .guided .famText strong { display: block; font-weight: 600; overflow-wrap: anywhere; }
 .guided .famSub { display: block; color: var(--muted); font-size: 13px; }
-.guided .famRow.on .famSub { color: var(--accent); }
+.guided .famHere { flex: none; color: var(--muted); font-size: 12px; }
 .guided .famGo { color: var(--muted); font-size: 18px; }

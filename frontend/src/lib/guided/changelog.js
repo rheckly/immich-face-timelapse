@@ -11,6 +11,20 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.19',
+    released: false,
+    changes: [
+      { type: 'CHG', de: `Im Panel «Andere Dienste» sieht jede Zeile aus wie die Marke oben links: Symbol, Name und darunter der englische Claim, z. B. «Smart Albums / Share your moments», statt «Neues …». Der eigene Dienst steht mit Rahmen und «Du bist hier». Den Claim liest die App aus family.json (Feld claim), sonst nimmt sie den bekannten.`, en: `In the panel "Other services" each row looks like the brand at the top left: icon, name and the English claim below, e.g. "Smart Albums / Share your moments", instead of "New …". The own service is framed and marked "You are here". The app reads the claim from family.json (field claim), otherwise it uses the known one.` },
+    ],
+  },
+  {
+    version: '1.0.18',
+    released: false,
+    changes: [
+      { type: 'CHG', de: `Links kopiert man jetzt mit einem Kopier-Symbol direkt beim Link statt mit dem Knopf «Link kopieren»: im Schritt Ergebnis, im Panel Teilen und in der Liste der geteilten Timelapses. 1,5 Sekunden lang zeigt es ein Häkchen oder bei einem Fehler ein ×.`, en: `Links are now copied with a copy symbol right at the link instead of the "Copy link" button: in the Result step, in the Share panel and in the list of shared timelapses. For 1.5 seconds it shows a tick, or an × on an error.` },
+    ],
+  },
+  {
     version: '1.0.17',
     released: false,
     changes: [

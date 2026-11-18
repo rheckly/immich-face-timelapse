@@ -1,19 +1,13 @@
 <script>
   import { t } from './i18n.svelte.js';
   import { formatSize } from '../utils.js';
-  import { shares, sharesOf, formatDate, copyText, pendingPrefix } from './shares.svelte.js';
+  import { shares, sharesOf, formatDate, pendingPrefix } from './shares.svelte.js';
+  import CopyLink from './CopyLink.svelte';
 
   // stamp changes whenever the result may have changed, so the video is not served from the cache
   let { folderName, folder = null, stamp = 0, photosOpen = false, onphotos, shareOpen = false, onshare, stale = false, onrecreate } = $props();
 
   let links = $derived(sharesOf(folderName));
-  let copied = $state(false);
-  async function copyLink() {
-    if (links[0]?.url && (await copyText(links[0].url))) {
-      copied = true;
-      setTimeout(() => (copied = false), 2000);
-    }
-  }
   const until = (s) => pendingPrefix(s, t) + (s.expires_at ? t('share.until', { date: formatDate(s.expires_at) }) : t('share.noExpiry'));
 
   let videoUrl = $derived(
@@ -63,7 +57,7 @@
   {:else}
     <p class="shared">
       <strong>{links.length === 1 ? t('share.sharedOne') : t('share.sharedMany', { n: links.length })}</strong>
-      {#if links.length === 1}· {until(links[0])}{/if}
+      {#if links.length === 1}· {until(links[0])}{#if links[0].url} <CopyLink url={links[0].url} />{/if}{/if}
     </p>
     {#if links.length > 1}
       <ul class="muted small">
@@ -73,9 +67,6 @@
   {/if}
   <div class="btnRow">
     <button type="button" class="btn" class:primary={!links.length} onclick={onshare}>{links.length ? t('share.manage') : t('share.button')}</button>
-    {#if links.length === 1 && links[0].url}
-      <button type="button" class="btn primary" onclick={copyLink}>{copied ? t('share.copied') : t('share.copy')}</button>
-    {/if}
   </div>
 {/if}
 

@@ -1,14 +1,23 @@
 <script>
-  import { t, has } from './i18n.svelte.js';
+  import { t } from './i18n.svelte.js';
   import { theme } from '../theme.svelte.js';
-  // Family switcher (Mosaik decision 21): the other Immich services from
-  // family.json. Per row the icon of the target (light/dark by theme, else
-  // the first letter), the name and the action as a link; the own service
-  // stands with "You are here", without a link.
+  // Family switcher (Mosaik decision 21, decision 41): the Immich services
+  // from family.json. Each row looks like the brand at the top left: icon of
+  // the target (light/dark by theme, else the first letter), name and the
+  // English claim (never translated), as a deep link to its create page; the
+  // own service stands framed in the accent with "You are here", without a link.
   let { family } = $props();
+  // Used when family.json has no "claim" (names.md, chapter 1)
+  const CLAIMS = {
+    mosaik: 'Photo mosaics from your Immich library',
+    collage: 'Photo collages from your Immich library',
+    timelapse: 'Face timelapses from your Immich library',
+    reels: 'Short films from your Immich library',
+    smart: 'Share your moments',
+  };
+  const claim = (s) => s.claim || CLAIMS[s.id] || '';
   let broken = $state({}); // ids whose icon did not load
   const letter = (name) => (name.replace(/^immich\s+/i, '')[0] || '?').toUpperCase();
-  const action = (s) => (s.id === family.self ? t('family.here') : has(`family.new.${s.id}`) ? t(`family.new.${s.id}`) : t('family.newOther'));
 </script>
 
 <p class="muted famIntro">{t('family.intro')}</p>
@@ -23,8 +32,8 @@
     </span>
     <span class="famText">
       <strong>{s.name}</strong>
-      <span class="famSub">{action(s)}</span>
+      {#if claim(s)}<span class="famSub">{claim(s)}</span>{/if}
     </span>
-    {#if s.id !== family.self}<span class="famGo" aria-hidden="true">›</span>{/if}
+    {#if s.id === family.self}<span class="famHere">{t('family.here')}</span>{:else}<span class="famGo" aria-hidden="true">›</span>{/if}
   </svelte:element>
 {/each}

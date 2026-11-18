@@ -270,8 +270,8 @@ preview (`og:title`, `twitter:title`); a link without a title shows the timelaps
 Share links never need a login. Protect the web interface on port 5000 with the login (see below) and keep it
 inside your network or behind your reverse proxy's access control; never publish it like port 5001.
 
-The box **Shared timelapses** (below Settings) lists all links with their validity and views, and lets you copy,
-open, extend or delete them; deleted and expired links only show a "link not valid" page. A view is counted when
+The box **Shared timelapses** (below Settings) lists all links with their validity and views, and lets you copy
+(copy symbol), open, extend or delete them; deleted and expired links only show a "link not valid" page. A view is counted when
 someone opens the share page: video streaming, the poster image, HEAD requests, bots and link previews (WhatsApp,
 Slack, Telegram, Facebook, Discord and the like) do not count, and the same address counts only once per 30 minutes.
 Only the number, the views per day (one year) and the time of the last view are stored, no IP addresses or browser
@@ -337,7 +337,8 @@ How it works:
 
 Face-Timelapse can sit next to the other Immich services (Mosaik, Collage, Reels, Smart Albums). With a shared
 register, the first box asks **What would you like to create today?** with **New timelapse** and **Something else**;
-the latter opens the panel **Other services**, and a click there starts a new project in that service. Without a
+the latter opens the panel **Other services**. Each row shows a service like its brand at the top left (icon, name
+and the English claim) and a click starts a new project there; the own service is framed and marked "You are here". Without a
 register, or when it lists no other service, the box stays as before.
 
 **Register.** Mount one `family.json` into every service, e.g. `./family:/family:ro`:
@@ -345,14 +346,14 @@ register, or when it lists no other service, the box stays as before.
 ```json
 {
   "services": [
-    { "id": "mosaik", "name": "Immich Mosaik", "url": "https://mosaik.example.com", "new_path": "/new", "enabled": true },
-    { "id": "timelapse", "name": "Face-Timelapse", "url": "https://timelapse.example.com", "new_path": "/", "enabled": true }
+    { "id": "mosaik", "name": "Mosaik", "claim": "Photo mosaics from your Immich library", "url": "https://mosaik.example.com", "new_path": "/new", "enabled": true },
+    { "id": "timelapse", "name": "Face-Timelapse", "claim": "Face timelapses from your Immich library", "url": "https://timelapse.example.com", "new_path": "/", "enabled": true }
   ]
 }
 ```
 
 Entries with `"enabled": false`, without a lowercase `id`, an `http(s)` address or a `new_path` starting with `/`
-(default `/`) are skipped; the file is read again on every request, so changes need no restart. For Face-Timelapse, `new_path` is `/`:
+(default `/`) are skipped. `claim` is optional; without it the known services get their usual claim; the file is read again on every request, so changes need no restart. For Face-Timelapse, `new_path` is `/`:
 the start page, where **New timelapse** begins a new one. `GET /api/family` needs a login (when the login is on);
 the service icons are served without login under `/brand/icon-<id>-light.svg` and `-dark.svg`.
 

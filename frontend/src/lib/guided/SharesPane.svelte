@@ -5,8 +5,9 @@
   // facts as muted lines and small action buttons, the counting rule below.
   import { t, locale } from './i18n.svelte.js';
   import { formatFolderVersion } from '../utils.js';
-  import { shares, loadShares, updateShare, setShareTitle, revokeShare, deleteExpiredShares, TITLE_MAX, formatDate, copyText, todayIso, fromDay, linkEndDay, spanOk, pendingPrefix } from './shares.svelte.js';
+  import { shares, loadShares, updateShare, setShareTitle, revokeShare, deleteExpiredShares, TITLE_MAX, formatDate, todayIso, fromDay, linkEndDay, spanOk, pendingPrefix } from './shares.svelte.js';
   import ValiditySelect from './ValiditySelect.svelte';
+  import CopyLink from './CopyLink.svelte';
 
   // folders: the output folders (for the timelapse's name); onopen(folder): open it in the history
   let { folders = [], onopen } = $props();
@@ -15,7 +16,6 @@
   let filter = $state('all'); // as in Mosaik: default "All"
   let busy = $state(false);
   let error = $state('');
-  let copied = $state('');
   let now = $state(Date.now());
 
   $effect(() => {
@@ -97,12 +97,8 @@
     }
     run(() => updateShare(s.token, s.title, { valid_from: day }));
   }
-  async function copy(s) {
-    if (await copyText(s.url)) {
-      copied = s.token;
-      setTimeout(() => copied === s.token && (copied = ''), 2500);
-    } else prompt(t('shares.copyKeys'), s.url);
-  }
+  // Copying failed (e.g. no clipboard access): offer the link to copy by hand
+  const copyByHand = (url) => prompt(t('shares.copyKeys'), url);
 </script>
 
 {#if shares.error}
@@ -151,7 +147,7 @@
           <span class="shareFacts">{validity(s)}</span>
           <span class="shareFacts">{viewsText(s)}</span>
           <div class="shareActions">
-            <button type="button" disabled={!s.url} onclick={() => copy(s)}>{copied === s.token ? t('share.copied') : t('share.copy')}</button>
+            <CopyLink url={s.url} onfail={copyByHand} />
             <button type="button" disabled={gone || !s.url} title={s.url ? '' : t('shares.noUrl')} onclick={() => window.open(s.url, '_blank', 'noopener')}
               >{t('shares.open')}</button
             >
