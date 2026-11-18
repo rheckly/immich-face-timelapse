@@ -584,14 +584,15 @@
   // GET /api/family: the active services from family.json and the own id. With
   // other services the first box asks "What would you like to create today?";
   // without them it stays as before (a question with one answer is none).
-  let family = $state({ self: null, services: [] });
+  // openMode (decision 44): same | tab | window, from family-settings.json
+  let family = $state({ self: null, services: [], openMode: 'same' });
   let familyOthers = $derived(family.services.length > 0);
   onMount(async () => {
     try {
       const data = await getJson('/api/family');
-      family = { self: data?.self ?? null, services: Array.isArray(data?.services) ? data.services : [] };
+      family = { self: data?.self ?? null, services: Array.isArray(data?.services) ? data.services : [], openMode: data?.openMode ?? 'same' };
     } catch {
-      family = { self: null, services: [] };
+      family = { self: null, services: [], openMode: 'same' };
     }
   });
   onMount(loadShares);

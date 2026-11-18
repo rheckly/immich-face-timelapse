@@ -11,6 +11,13 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.21',
+    released: false,
+    changes: [
+      { type: 'NEW', de: `Das Panel «Andere Dienste» öffnet einen Dienst so, wie es in Smart Albums für die ganze Familie eingestellt ist: im gleichen Fenster (Standard), in einem neuen Tab oder in einem neuen Fenster. Die App liest dazu family-settings.json im Ordner FAMILY_STATE_DIR; fehlt die Datei, gilt das gleiche Fenster. Klicks mit Ctrl, Cmd oder Shift und Mittelklicks bleiben beim Browser.`, en: `The panel "Other services" opens a service the way Smart Albums sets it for the whole family: in the same window (default), in a new tab or in a new window. The app reads family-settings.json in the folder FAMILY_STATE_DIR for it; without the file the same window applies. Clicks with Ctrl, Cmd or Shift and middle clicks stay with the browser.` },
+    ],
+  },
+  {
     version: '1.0.20',
     released: false,
     changes: [

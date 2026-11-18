@@ -18,11 +18,20 @@
   const claim = (s) => s.claim || CLAIMS[s.id] || '';
   let broken = $state({}); // ids whose icon did not load
   const letter = (name) => (name.replace(/^immich\s+/i, '')[0] || '?').toUpperCase();
+  // Decision 44: how another service opens (Smart Albums sets it for the whole
+  // family). "same" is the plain link; modifier and middle clicks stay with the browser.
+  const FEATURES = { tab: 'noopener', window: 'noopener,popup,width=1280,height=860' };
+  function open(e, url) {
+    const features = FEATURES[family.openMode];
+    if (!features || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    window.open(url, '_blank', features);
+  }
 </script>
 
 <p class="muted famIntro">{t('family.intro')}</p>
 {#each family.services as s (s.id)}
-  <svelte:element this={s.id === family.self ? 'div' : 'a'} class="famRow" class:on={s.id === family.self} href={s.id === family.self ? undefined : s.url + s.new_path}>
+  <svelte:element this={s.id === family.self ? 'div' : 'a'} class="famRow" class:on={s.id === family.self} href={s.id === family.self ? undefined : s.url + s.new_path} onclick={s.id === family.self ? undefined : (e) => open(e, s.url + s.new_path)}>
     <span class="famIcon">
       {#if broken[s.id]}
         <span class="famLetter">{letter(s.name)}</span>

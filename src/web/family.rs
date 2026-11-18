@@ -21,6 +21,13 @@
 //! with the same `FAMILY_SECRET` accepts the cookie. `FAMILY_SSO=off` or a
 //! missing or short `FAMILY_SECRET` (< 16 characters) turns the family login
 //! off for this service.
+//!
+//! Family settings (design decision 44): `family-settings.json` in
+//! `FAMILY_STATE_DIR` (default `/family-state`), written only by Smart Albums,
+//! `{"version":1,"openMode":"same"|"tab"|"window"}`. Rebuilt from
+//! `FamilySettings` in Mosaik (`docs/family-settings.md`): read only when
+//! mtime, size or inode changed; a missing, broken or foreign file or an
+//! unknown value means `same`. This service never writes the file.
 
 use axum::{extract::State, http::HeaderMap, response::IntoResponse, Json};
 use hmac::{Hmac, Mac};
@@ -28,7 +35,9 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::Sha256;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 use subtle::ConstantTimeEq;
 
 /// Name of the family cookie.
@@ -126,25 +135,134 @@ pub fn parse_register(text: &[u8]) -> Vec<Service> {
     out
 }
 
+// ---------- Family settings ----------
+
+/// File of the family settings in `FAMILY_STATE_DIR`.
+pub const SETTINGS_FILE: &str = "family-settings.json";
+const SETTINGS_VERSION: u64 = 1;
+/// Ways to open another service; the first is the default.
+pub const OPEN_MODES: [&str; 3] = ["same", "tab", "window"];
+
+/// `openMode` from the file content, `None` if it is unreadable or has
+/// another version. An unknown or missing `openMode` is `same`.
+pub fn parse_settings(raw: &[u8]) -> Option<&'static str> {
+    let data: Value = serde_json::from_slice(raw).ok()?;
+    let obj = data.as_object()?;
+    if obj.get("version").and_then(Value::as_u64) != Some(SETTINGS_VERSION) {
+        return None;
+    }
+    let mode = obj.get("openMode").and_then(Value::as_str).unwrap_or("");
+    Some(
+        OPEN_MODES
+            .iter()
+            .find(|m| **m == mode)
+            .copied()
+            .unwrap_or(OPEN_MODES[0]),
+    )
+}
+
+/// What identifies one state of the file: mtime, size, inode.
+type Stamp = (Option<SystemTime>, u64, u64);
+
+/// Reads `family-settings.json`; never fails.
+pub struct FamilySettings {
+    pub path: Option<PathBuf>,
+    cache: Mutex<Option<(Stamp, &'static str)>>,
+    warned: AtomicBool,
+}
+
+impl FamilySettings {
+    /// Settings in `dir`; an empty `dir` always gives the default.
+    pub fn new(dir: &str) -> Self {
+        Self {
+            path: (!dir.is_empty()).then(|| PathBuf::from(dir).join(SETTINGS_FILE)),
+            cache: Mutex::new(None),
+            warned: AtomicBool::new(false),
+        }
+    }
+
+    /// `FAMILY_STATE_DIR` (default `/family-state`), as for the login lock.
+    pub fn from_env() -> Self {
+        Self::new(
+            &std::env::var("FAMILY_STATE_DIR").unwrap_or_else(|_| "/family-state".to_string()),
+        )
+    }
+
+    /// `same`, `tab` or `window`.
+    pub fn open_mode(&self) -> &'static str {
+        let Some(path) = &self.path else {
+            return OPEN_MODES[0];
+        };
+        let Ok(meta) = std::fs::metadata(path) else {
+            return OPEN_MODES[0]; // file or mount missing
+        };
+        let stamp: Stamp = (meta.modified().ok(), meta.len(), inode(&meta));
+        if let Some((s, mode)) = *self.cache.lock().unwrap_or_else(|e| e.into_inner()) {
+            if s == stamp {
+                return mode;
+            }
+        }
+        let Ok(raw) = std::fs::read(path) else {
+            return OPEN_MODES[0];
+        };
+        let mode = parse_settings(&raw).unwrap_or_else(|| {
+            if !self.warned.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "Family settings: {} is unreadable, using the default",
+                    path.display()
+                );
+            }
+            OPEN_MODES[0]
+        });
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((stamp, mode));
+        mode
+    }
+}
+
+#[cfg(unix)]
+fn inode(meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.ino()
+}
+
+#[cfg(not(unix))]
+fn inode(_meta: &std::fs::Metadata) -> u64 {
+    0
+}
+
 /// Answer of `GET /api/family`.
 #[derive(Debug, Serialize)]
 pub struct View {
     #[serde(rename = "self")]
     pub own: String,
     pub services: Vec<Service>,
+    /// How the panel "Other services" opens a service (design decision 44).
+    #[serde(rename = "openMode")]
+    pub open_mode: &'static str,
 }
 
-/// The register file and the own id.
+/// The register file, the own id and the family settings.
 pub struct Register {
     pub path: PathBuf,
     pub own_id: String,
+    pub settings: FamilySettings,
 }
 
 impl Register {
+    /// Without family settings (always `same`).
     pub fn new(path: impl Into<PathBuf>, own_id: impl Into<String>) -> Arc<Self> {
+        Self::with_settings(path, own_id, FamilySettings::new(""))
+    }
+
+    pub fn with_settings(
+        path: impl Into<PathBuf>,
+        own_id: impl Into<String>,
+        settings: FamilySettings,
+    ) -> Arc<Self> {
         Arc::new(Self {
             path: path.into(),
             own_id: own_id.into(),
+            settings,
         })
     }
 
@@ -159,7 +277,7 @@ impl Register {
             .ok()
             .filter(|i| !i.is_empty())
             .unwrap_or_else(|| OWN_ID.to_string());
-        Self::new(path, own_id.trim())
+        Self::with_settings(path, own_id.trim(), FamilySettings::from_env())
     }
 
     /// Address of this app from the register (also when disabled there).
@@ -183,6 +301,7 @@ impl Register {
         View {
             own: self.own_id.clone(),
             services,
+            open_mode: self.settings.open_mode(),
         }
     }
 }
@@ -195,6 +314,7 @@ pub async fn get_family(State(register): State<Arc<Register>>) -> impl IntoRespo
         .unwrap_or(View {
             own: register.own_id.clone(),
             services: Vec::new(),
+            open_mode: OPEN_MODES[0],
         });
     Json(view)
 }
@@ -364,6 +484,65 @@ mod tests {
 
     fn ids(list: &[Service]) -> Vec<&str> {
         list.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    #[test]
+    fn settings_values() {
+        for (raw, want) in [
+            (r#"{"openMode":"same","version":1}"#, Some("same")),
+            (r#"{"version":1,"openMode":"tab"}"#, Some("tab")),
+            (
+                r#"{"version":1,"openMode":"window","later":true}"#,
+                Some("window"),
+            ),
+            (r#"{"version":1,"openMode":"popup"}"#, Some("same")),
+            (r#"{"version":1,"openMode":2}"#, Some("same")),
+            (r#"{"version":1}"#, Some("same")),
+            (r#"{"version":2,"openMode":"tab"}"#, None),
+            (r#"{"version":"1","openMode":"tab"}"#, None),
+            (r#"{"version":1.5,"openMode":"tab"}"#, None),
+            (r#"{"openMode":"tab"}"#, None),
+            ("[1]", None),
+            ("kaputt", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_settings(raw.as_bytes()), want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn settings_file_cache_and_fallback() {
+        let dir = std::env::temp_dir().join(format!("ft-famset-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(SETTINGS_FILE);
+        let _ = std::fs::remove_file(&file);
+        let set = FamilySettings::new(dir.to_str().unwrap());
+        assert_eq!(set.open_mode(), "same"); // missing file
+        assert_eq!(FamilySettings::new("").open_mode(), "same");
+        assert_eq!(FamilySettings::new("/no/such/dir").open_mode(), "same");
+        // Written like Smart: temp file, then rename (new inode)
+        let put = |text: &str| {
+            let tmp = dir.join("family-settings.json.1.ab.tmp");
+            std::fs::write(&tmp, text).unwrap();
+            std::fs::rename(&tmp, &file).unwrap();
+        };
+        put(r#"{"openMode":"tab","version":1}"#);
+        assert_eq!(set.open_mode(), "tab");
+        put(r#"{"openMode":"window","version":1}"#);
+        assert_eq!(set.open_mode(), "window");
+        put("kaputt");
+        assert_eq!(set.open_mode(), "same");
+        assert_eq!(set.open_mode(), "same"); // warned once, from the cache
+        let reg = Register::with_settings(
+            "/no/such/family.json",
+            "timelapse",
+            FamilySettings::new(dir.to_str().unwrap()),
+        );
+        put(r#"{"openMode":"tab","version":1}"#);
+        let json = serde_json::to_value(reg.view()).unwrap();
+        assert_eq!(json["openMode"], "tab");
+        assert_eq!(json["self"], "timelapse");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

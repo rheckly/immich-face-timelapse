@@ -185,7 +185,7 @@ e.g. `"5002:5000"`, if the original already uses 5000.
 | `FAMILY_SECRET` | no | Shared secret (at least 16 characters, the same in every service); turns the family login on |
 | `FAMILY_COOKIE_DOMAIN` | no | Parent domain of all services, e.g. `.example.com` |
 | `FAMILY_SSO` | no | `off` turns the family login off while the secret stays set |
-| `FAMILY_STATE_DIR` | no | Shared folder for the login lock of the family (default `/family-state`), see [Family](#family) |
+| `FAMILY_STATE_DIR` | no | Shared folder for the login lock and the settings of the family (default `/family-state`), see [Family](#family) |
 | `TRUSTED_PROXIES` | no | Comma list of reverse proxy addresses whose `X-Real-IP` / `X-Forwarded-For` count, e.g. `192.0.2.10`; empty: none. Without it, any peer in a private network counts as proxy |
 
 All optional features are simply hidden or off when their variables are missing.
@@ -379,6 +379,13 @@ counts on its own by the same rule.
       - ./family:/family:ro
       - /path/to/family/state:/family-state
 ```
+
+**Opening other services.** Smart Albums sets for the whole family how the panel "Other services" opens another
+service: in the same window (`same`, default), in a new tab (`tab`) or in a new window (`window`; an iPhone opens a
+tab). It stores the choice in `family-settings.json` in the same folder, `{"version":1,"openMode":"tab"}`.
+Face-Timelapse only reads the file (again only when it has changed) and returns the value as `openMode` with
+`GET /api/family`. A missing folder or file, another version or an unknown value means `same`. Ctrl, Cmd or Shift
+clicks and middle clicks always do what the browser does.
 
 ### Quality settings
 
