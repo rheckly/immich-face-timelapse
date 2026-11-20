@@ -26,6 +26,13 @@
 //! decision 48). A link switched off keeps its address; its page says "Link
 //! nicht aktiv" (403) without any content and does not count a view.
 //!
+//! Password (design decision 49): a link may have one, kept only as a
+//! PBKDF2 hash. Its page then asks for it first (after "expired" and "not
+//! active"); the right one sets an unlock cookie for this link, valid for
+//! the page, video, poster and photos. Without it there is no content, no
+//! link preview and no view. Five wrong tries from one address lock it for
+//! five minutes (429).
+//!
 //! Views: each share counts how often its page was opened (`views`,
 //! `last_viewed_at`). Only the HTML page counts (no video, poster or range
 //! requests, no HEAD), not bots or link previews, and the same address only
@@ -38,7 +45,7 @@ use crate::config::CONFIG_PATH;
 use crate::web::state::{validate_path_component, AppState};
 use axum::{
     body::Body,
-    extract::{ConnectInfo, Path, Request, State},
+    extract::{ConnectInfo, FromRequest, Path, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{Html, IntoResponse, Json, Response},
     routing::{delete, get, patch, put},
@@ -49,7 +56,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::{LazyLock, OnceLock};
 use std::time::Instant;
+use subtle::ConstantTimeEq;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -64,6 +73,8 @@ const MAX_DAYS: u32 = 3650;
 const POSTER_NAME: &str = "share-poster.jpg";
 /// Edited photos of a folder as ZIP, made on the first download.
 const PHOTOS_ZIP: &str = "share-photos.zip";
+/// The same without metadata (design decision 50): numbered names, no EXIF.
+const PHOTOS_ZIP_PLAIN: &str = "share-photos-plain.zip";
 /// One ZIP is made at a time.
 static ZIP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -105,6 +116,11 @@ pub struct Share {
     /// The share page offers the edited photos as ZIP.
     #[serde(default)]
     pub photos: bool,
+    /// `false` = no metadata (design decision 50): page title and file names
+    /// without the person's name, photos without dates in their names and
+    /// without EXIF. Links before 1.0.23 show them.
+    #[serde(default = "metadata_default")]
+    pub metadata: bool,
     /// How often the share page was opened (see [`counts_as_view`]).
     #[serde(default)]
     pub views: u64,
@@ -122,6 +138,14 @@ pub struct Share {
     /// When the link was switched off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub off_since: Option<DateTime<Utc>>,
+    /// Hash of the password (design decision 49, see [`hash_password`]);
+    /// never the password itself, never sent to the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+fn metadata_default() -> bool {
+    true
 }
 
 fn active_default() -> bool {
@@ -464,6 +488,8 @@ pub struct ShareInfo {
     pub url: Option<String>,
     /// Past its expiry: the link shows the "not valid" page until it is deleted.
     pub expired: bool,
+    /// Has a password (design decision 49); the hash itself stays here.
+    pub protected: bool,
 }
 
 #[derive(Serialize)]
@@ -478,14 +504,16 @@ pub struct SharesResponse {
     pub shares: Vec<ShareInfo>,
 }
 
-fn info(share: Share, public_url: &str) -> ShareInfo {
+fn info(mut share: Share, public_url: &str) -> ShareInfo {
     let url =
         (!public_url.is_empty()).then(|| format!("{}/{}/", link_base(public_url), share.token));
     let expired = share.is_expired(Utc::now());
+    let protected = share.password.take().is_some();
     ShareInfo {
         share,
         url,
         expired,
+        protected,
     }
 }
 
@@ -611,11 +639,20 @@ struct ListedShare {
     off_since: Option<DateTime<Utc>>,
     /// The share page offers the video for download.
     download: bool,
+    /// The page and the downloads show metadata (design decision 50).
+    metadata: bool,
 }
 
-/// What Smart Albums may change on a link (design decision 48). No
-/// `password`: links have none.
-const ACTIONS: &[&str] = &["expiry", "validFrom", "download", "off", "delete"];
+/// What Smart Albums may change on a link (design decisions 48 and 49).
+const ACTIONS: &[&str] = &[
+    "expiry",
+    "validFrom",
+    "download",
+    "metadata",
+    "password",
+    "off",
+    "delete",
+];
 
 /// Name of the timelapse: person (or folder name) and the version stamp.
 fn item_name(person: Option<&str>, folder: &str) -> String {
@@ -648,7 +685,7 @@ fn listed(share: &Share, person: Option<String>, public_url: &str, app_url: &str
         created: share.created_at,
         valid_from: share.valid_from,
         expires: share.expires_at,
-        protected: false,
+        protected: share.password.is_some(),
         views: Some(share.views),
         view_days: view_days(&share.view_days, local_today()),
         open: format!("{app_url}/?open={}", urlencoding::encode(&share.folder)),
@@ -657,6 +694,7 @@ fn listed(share: &Share, person: Option<String>, public_url: &str, app_url: &str
         active: share.active,
         off_since: share.off_since,
         download: share.download,
+        metadata: share.metadata,
     }
 }
 
@@ -769,7 +807,11 @@ struct Change {
     expires: Option<Option<DateTime<Utc>>>,
     valid_from: Option<Option<DateTime<Utc>>>,
     download: Option<bool>,
+    /// Switch "Metadaten anzeigen" (design decision 50).
+    metadata: Option<bool>,
     active: Option<bool>,
+    /// New password (plain, hashed by [`apply_change`]); `Some(None)` removes it.
+    password: Option<Option<String>>,
 }
 
 /// An ISO 8601 time or `null`.
@@ -810,11 +852,24 @@ fn parse_change(body: &[u8]) -> Result<Change, FieldError> {
                     FieldError::new(Some("download"), "download must be true or false")
                 })?)
             }
+            "metadata" => {
+                change.metadata = Some(value.as_bool().ok_or_else(|| {
+                    FieldError::new(Some("metadata"), "metadata must be true or false")
+                })?)
+            }
             "password" => {
-                return Err(FieldError::new(
-                    Some("password"),
-                    "Face-Timelapse links have no password",
-                ))
+                change.password = Some(match value {
+                    serde_json::Value::Null => None,
+                    serde_json::Value::String(p) if password_ok(p) => Some(p.clone()),
+                    _ => {
+                        return Err(FieldError::new(
+                            Some("password"),
+                            format!(
+                                "password must be a text of {MIN_PASSWORD} to {MAX_PASSWORD} characters or null"
+                            ),
+                        ))
+                    }
+                })
             }
             "active" => {
                 change.active = Some(value.as_bool().ok_or_else(|| {
@@ -850,8 +905,14 @@ fn apply_change(share: &mut Share, change: &Change, now: DateTime<Utc>) -> Resul
     if let Some(d) = change.download {
         share.download = d;
     }
+    if let Some(m) = change.metadata {
+        share.metadata = m;
+    }
     if let Some(on) = change.active {
         share.set_active(on, now);
+    }
+    if let Some(p) = &change.password {
+        share.password = p.as_deref().map(hash_password);
     }
     Ok(())
 }
@@ -971,6 +1032,24 @@ pub struct CreateRequest {
     pub download: bool,
     #[serde(default)]
     pub photos: bool,
+    /// Switch "Metadaten anzeigen" (design decision 50); missing = on.
+    #[serde(default = "metadata_default")]
+    pub metadata: bool,
+    /// Optional password (design decision 49); empty = none.
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+/// Hash of a password from the app; 400 when it is too short or too long.
+fn ui_password(p: &str) -> Result<String, (StatusCode, String)> {
+    if password_ok(p) {
+        Ok(hash_password(p))
+    } else {
+        Err((
+            StatusCode::BAD_REQUEST,
+            format!("Das Passwort braucht {MIN_PASSWORD} bis {MAX_PASSWORD} Zeichen"),
+        ))
+    }
 }
 
 async fn create_share(
@@ -993,6 +1072,10 @@ async fn create_share(
     let start = valid_from(&chrono::Local, req.valid_from, now)?;
     let expires_at = expiry(&chrono::Local, req.days, req.until, now)?;
     check_span(start, expires_at)?;
+    let password = match req.password.as_deref().filter(|p| !p.is_empty()) {
+        Some(p) => Some(ui_password(p)?),
+        None => None,
+    };
     let share = Share {
         token: new_token(),
         folder: req.folder,
@@ -1002,11 +1085,13 @@ async fn create_share(
         expires_at,
         download: req.download,
         photos: req.photos,
+        metadata: req.metadata,
         views: 0,
         last_viewed_at: None,
         view_days: BTreeMap::new(),
         active: true,
         off_since: None,
+        password,
     };
     let _guard = LOCK.lock().await;
     let mut store = load().await;
@@ -1031,8 +1116,12 @@ pub struct UpdateRequest {
     pub valid_from: Option<Option<NaiveDate>>,
     pub download: Option<bool>,
     pub photos: Option<bool>,
+    pub metadata: Option<bool>,
     /// Switch "Aktiv" (design decision 48); the address stays.
     pub active: Option<bool>,
+    /// New password; `null` = remove, missing = keep (design decision 49).
+    #[serde(default, deserialize_with = "present")]
+    pub password: Option<Option<String>>,
 }
 
 /// Tells a field sent as `null` (`Some(None)`) from a missing one (`None`).
@@ -1056,6 +1145,11 @@ async fn update_share(
         Some(day) => Some(valid_from(&chrono::Local, day, now)?),
         None => None,
     };
+    let password = match req.password {
+        Some(Some(p)) => Some(Some(ui_password(&p)?)),
+        Some(None) => Some(None),
+        None => None,
+    };
     let _guard = LOCK.lock().await;
     let mut store = load().await;
     let share = store
@@ -1074,8 +1168,14 @@ async fn update_share(
     if let Some(p) = req.photos {
         share.photos = p;
     }
+    if let Some(m) = req.metadata {
+        share.metadata = m;
+    }
     if let Some(on) = req.active {
         share.set_active(on, now);
+    }
+    if let Some(hash) = password {
+        share.password = hash;
     }
     if let Some(title) = req.title {
         share.title = clean_title(&title);
@@ -1233,8 +1333,8 @@ pub fn public_router(state: AppState) -> Router {
         // `/<prefix>/<token>/`, the prefix being the path of the public
         // address (a links host shared by several apps). Old `/s/<token>`
         // links are gone: they get the "not valid" page.
-        .route("/{prefix}/{token}", get(share_page))
-        .route("/{prefix}/{token}/", get(share_page))
+        .route("/{prefix}/{token}", get(share_page).post(share_unlock))
+        .route("/{prefix}/{token}/", get(share_page).post(share_unlock))
         .route("/{prefix}/{token}/video.mp4", get(share_video))
         .route("/{prefix}/{token}/poster.jpg", get(share_poster))
         .route("/{prefix}/{token}/photos.zip", get(share_photos))
@@ -1244,7 +1344,7 @@ pub fn public_router(state: AppState) -> Router {
             "/robots.txt",
             get(|| async { robots_txt(&current_prefix().await) }),
         )
-        .fallback(|| async { nothing_here(&current_prefix().await) })
+        .fallback(nothing_here)
         .layer(SetResponseHeaderLayer::overriding(
             header::HeaderName::from_static("x-robots-tag"),
             HeaderValue::from_static("noindex, nofollow"),
@@ -1261,33 +1361,105 @@ fn robots_txt(prefix: &str) -> String {
     format!("User-agent: *\nAllow: {prefix}/\nDisallow: /\n")
 }
 
-/// Any other address of the public port.
-fn nothing_here(prefix: &str) -> Response {
-    let example = format!(
-        "Diese Adresse allein zeigt nichts an. Öffne den ganzen Link, den du bekommen hast. Er sieht etwa so aus: …{prefix}/ und dann eine lange Folge von Buchstaben und Zahlen."
-    );
-    message_page(
-        "",
-        StatusCode::NOT_FOUND,
-        "Hier liegt kein Zeitraffer",
-        &[example.as_str()],
-    )
+/// Any other address of the public port: the base address without a code
+/// (design decision 52).
+async fn nothing_here(headers: HeaderMap, uri: axum::http::Uri) -> Response {
+    let root = current_prefix().await;
+    hint_page(&root, Hint::Base, english(&headers, uri.query()))
 }
 
-/// Why a link can't be opened.
-enum Lookup {
-    Found(Share, PathBuf),
-    /// Valid from this time on (design decision 39).
-    NotYet(DateTime<Utc>),
+/// Why a link shows the hint page instead of its content (design decision
+/// 52). The first case that applies wins, in the order of the variants.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hint {
+    /// Unknown, deleted or not copied completely.
+    Invalid,
+    Expired,
     /// Switched off (design decision 48).
     Off,
-    Expired,
-    Missing,
+    /// Valid from this time on (design decision 39).
+    NotYet(DateTime<Utc>),
+    /// The base address without a code.
+    Base,
+}
+
+impl Hint {
+    fn status(self) -> StatusCode {
+        match self {
+            Hint::Invalid | Hint::Base => StatusCode::NOT_FOUND,
+            Hint::Expired => StatusCode::GONE,
+            Hint::Off | Hint::NotYet(_) => StatusCode::FORBIDDEN,
+        }
+    }
+
+    /// The `grund` of the Umami event `Hinweis`.
+    fn reason(self) -> &'static str {
+        match self {
+            Hint::Invalid => "ungueltig",
+            Hint::Expired => "abgelaufen",
+            Hint::Off => "nicht-aktiv",
+            Hint::NotYet(_) => "noch-nicht",
+            Hint::Base => "basis",
+        }
+    }
+
+    /// Title, sentence and help sentence.
+    fn texts(self, english: bool) -> (&'static str, String, &'static str) {
+        match (self, english) {
+            (Hint::Invalid | Hint::Expired, false) => (
+                "Dieser Link gilt nicht (mehr)",
+                "Der Link ist abgelaufen, wurde zurückgezogen oder ist nicht vollständig kopiert."
+                    .into(),
+                "Frag die Person, die ihn dir geschickt hat, nach einem neuen Link.",
+            ),
+            (Hint::Invalid | Hint::Expired, true) => (
+                "This link is not valid (any more)",
+                "The link has expired, was withdrawn or was not copied completely.".into(),
+                "Ask the person who sent it to you for a new link.",
+            ),
+            (Hint::Off, false) => (
+                "Link nicht aktiv",
+                "Dieser Link ist im Moment nicht aktiv.".into(),
+                "Frag die Person, die ihn dir geschickt hat.",
+            ),
+            (Hint::Off, true) => (
+                "Link not active",
+                "This link is not active at the moment.".into(),
+                "Ask the person who sent it to you.",
+            ),
+            (Hint::NotYet(from), false) => (
+                "Dieser Link gilt noch nicht",
+                not_yet_text(from, false),
+                "Öffne ihn ab diesem Tag nochmals.",
+            ),
+            (Hint::NotYet(from), true) => (
+                "This link is not valid yet",
+                not_yet_text(from, true),
+                "Please open it again from that day on.",
+            ),
+            (Hint::Base, false) => (
+                "Hier liegt kein Zeitraffer",
+                "Diese Adresse allein zeigt nichts an.".into(),
+                "Öffne den ganzen Link, den du bekommen hast.",
+            ),
+            (Hint::Base, true) => (
+                "There is no timelapse here",
+                "This address alone shows nothing.".into(),
+                "Open the full link you received.",
+            ),
+        }
+    }
+}
+
+/// A link that can be opened, or why not.
+enum Lookup {
+    Found(Box<Share>, PathBuf),
+    Hint(Hint),
 }
 
 async fn lookup(state: &AppState, token: &str) -> Lookup {
     if !valid_token(token) {
-        return Lookup::Missing;
+        return Lookup::Hint(Hint::Invalid);
     }
     let output_dir = state.config.read().await.output_dir.clone();
     let share = {
@@ -1295,37 +1467,68 @@ async fn lookup(state: &AppState, token: &str) -> Lookup {
         load().await.shares.into_iter().find(|s| s.token == token)
     };
     let Some(share) = share else {
-        return Lookup::Missing;
+        return Lookup::Hint(Hint::Invalid);
     };
-    let now = Utc::now();
-    if share.is_expired(now) {
-        return Lookup::Expired;
-    }
-    if !share.active {
-        return Lookup::Off;
-    }
-    if let Some(from) = share.valid_from.filter(|_| share.is_pending(now)) {
-        return Lookup::NotYet(from);
-    }
-    if validate_path_component(&share.folder, "folder name").is_err() {
-        return Lookup::Missing;
-    }
     let video = video_path(&output_dir, &share.folder);
-    if tokio::fs::metadata(&video).await.is_err() {
-        return Lookup::Missing;
+    let video_ok = validate_path_component(&share.folder, "folder name").is_ok()
+        && tokio::fs::metadata(&video).await.is_ok();
+    match check(&share, video_ok, Utc::now()) {
+        Some(hint) => Lookup::Hint(hint),
+        None => Lookup::Found(Box::new(share), video),
     }
-    Lookup::Found(share, video)
 }
 
-/// Whether the visitor's browser prefers English (`Accept-Language`); the
-/// share pages are German otherwise.
+/// Why `share` can't be opened now, `None` = it can (design decision 52):
+/// deleted, expired, off, not yet valid - the first that applies.
+fn check(share: &Share, video_ok: bool, now: DateTime<Utc>) -> Option<Hint> {
+    if !video_ok {
+        Some(Hint::Invalid)
+    } else if share.is_expired(now) {
+        Some(Hint::Expired)
+    } else if !share.active {
+        Some(Hint::Off)
+    } else {
+        share
+            .valid_from
+            .filter(|_| share.is_pending(now))
+            .map(Hint::NotYet)
+    }
+}
+
+/// Language of the hint and password pages: `?lang=de|en` (the language
+/// link of the page), else the visitor's browser.
+fn english(headers: &HeaderMap, query: Option<&str>) -> bool {
+    for part in query.unwrap_or("").split('&') {
+        match part {
+            "lang=en" => return true,
+            "lang=de" => return false,
+            _ => {}
+        }
+    }
+    visitor_english(headers)
+}
+
+/// The first `Accept-Language` entry that is German or English decides
+/// (design decision 52); German without one.
 fn visitor_english(headers: &HeaderMap) -> bool {
+    let is = |tag: &str, lang: &str| {
+        tag == lang || tag.strip_prefix(lang).is_some_and(|r| r.starts_with('-'))
+    };
     headers
         .get(header::ACCEPT_LANGUAGE)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|first| first.trim().to_ascii_lowercase())
-        .is_some_and(|first| !first.is_empty() && !first.starts_with("de"))
+        .and_then(|v| {
+            v.split(',')
+                .map(|e| {
+                    e.split(';')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase()
+                })
+                .find(|t| is(t, "de") || is(t, "en"))
+        })
+        .is_some_and(|t| is(&t, "en"))
 }
 
 /// "Dieser Link ist ab 24.12.2026 gültig." in the visitor's language, the
@@ -1339,55 +1542,24 @@ fn not_yet_text(from: DateTime<Utc>, english: bool) -> String {
     }
 }
 
-fn not_available(l: Lookup, root: &str, headers: &HeaderMap) -> Response {
-    if let Lookup::Off = l {
-        // Switched off: hint page without any content of the link
-        let english = visitor_english(headers);
-        let (title, text) = if english {
-            (
-                "Link not active",
-                [
-                    "This link is not active at the moment.",
-                    "Ask the person who sent it to you.",
-                ],
-            )
-        } else {
-            (
-                "Link nicht aktiv",
-                [
-                    "Dieser Link ist im Moment nicht aktiv.",
-                    "Frag die Person, die ihn dir geschickt hat.",
-                ],
-            )
-        };
-        return message_page_in(root, StatusCode::FORBIDDEN, english, title, &text);
-    }
-    if let Lookup::NotYet(from) = l {
-        // Hint page without any content of the link
-        let english = visitor_english(headers);
-        return message_page_in(
-            root,
-            StatusCode::FORBIDDEN,
-            english,
-            &not_yet_text(from, english),
-            &[],
-        );
-    }
-    // Same text for expired, revoked and unknown links (like Mosaik-Share);
-    // only the status code tells them apart.
-    let status = match l {
-        Lookup::Expired => StatusCode::GONE,
-        _ => StatusCode::NOT_FOUND,
-    };
-    message_page(
-        root,
-        status,
-        "Dieser Link gilt nicht (mehr)",
-        &[
-            "Der Link ist abgelaufen, wurde zurückgezogen oder ist nicht vollständig kopiert.",
-            "Frag die Person, die ihn dir geschickt hat, nach einem neuen Link.",
-        ],
-    )
+/// The hint page of a link that shows nothing (design decision 52).
+fn not_available(hint: Hint, root: &str, headers: &HeaderMap, query: Option<&str>) -> Response {
+    hint_page(root, hint, english(headers, query))
+}
+
+/// Video, poster and ZIP of a link that shows nothing: the same status,
+/// without a page.
+fn hint_status(hint: Hint) -> Response {
+    (hint.status(), [(header::CACHE_CONTROL, "no-store")]).into_response()
+}
+
+fn hint_page(root: &str, hint: Hint, english: bool) -> Response {
+    let (title, sentence, help) = hint.texts(english);
+    let html = card_html(root, english, title, &sentence, help, "", hint.reason());
+    let mut res = (hint.status(), Html(html)).into_response();
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
 }
 
 /// Address of this listener as the visitor sees it (behind the proxy).
@@ -1441,18 +1613,29 @@ async fn share_page(
     headers: HeaderMap,
     req: Request,
 ) -> Response {
+    let query = req.uri().query().map(str::to_string);
+    let query = query.as_deref();
     let Some(root) = path.root().await else {
-        return not_available(Lookup::Missing, "", &headers);
+        return not_available(Hint::Invalid, &current_prefix().await, &headers, query);
     };
     let token = path.token;
     let (share, _) = match lookup(&state, &token).await {
-        Lookup::Found(s, v) => (s, v),
-        other => return not_available(other, &root, &headers),
+        Lookup::Found(s, v) => (*s, v),
+        Lookup::Hint(h) => return not_available(h, &root, &headers, query),
     };
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
+    if locked(&share, &headers) {
+        // Prompt only: no content, no link preview, no view
+        let ip = crate::web::auth::client_ip(peer, &headers);
+        let ask = match fails_retry(ip) {
+            0 => PasswordAsk::Ask,
+            secs => PasswordAsk::Locked(secs),
+        };
+        return password_page(&root, english(&headers, query), ask);
+    }
     record_view(&share.token, req.method(), &headers, peer).await;
     let base = format!("{}{root}/{}", origin(&headers), share.token);
     let output_dir = state.config.read().await.output_dir.clone();
@@ -1535,14 +1718,17 @@ async fn share_video(
     Path(path): Path<SharePath>,
     req: Request,
 ) -> Response {
-    let Some(root) = path.root().await else {
-        return not_available(Lookup::Missing, "", req.headers());
-    };
+    if path.root().await.is_none() {
+        return hint_status(Hint::Invalid);
+    }
     let token = path.token;
     let (share, video) = match lookup(&state, &token).await {
-        Lookup::Found(s, v) => (s, v),
-        other => return not_available(other, &root, req.headers()),
+        Lookup::Found(s, v) => (*s, v),
+        Lookup::Hint(h) => return hint_status(h),
     };
+    if locked(&share, req.headers()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     // Only links that allow it get the video as a download
     let attach = share.download
         && req
@@ -1565,29 +1751,23 @@ async fn share_photos(
     Path(path): Path<SharePath>,
     req: Request,
 ) -> Response {
-    let Some(root) = path.root().await else {
-        return not_available(Lookup::Missing, "", req.headers());
-    };
+    if path.root().await.is_none() {
+        return hint_status(Hint::Invalid);
+    }
     let token = path.token;
     let (share, video) = match lookup(&state, &token).await {
-        Lookup::Found(s, v) => (s, v),
-        other => return not_available(other, &root, req.headers()),
+        Lookup::Found(s, v) => (*s, v),
+        Lookup::Hint(h) => return hint_status(h),
     };
-    if !share.photos {
-        return message_page(
-            &root,
-            StatusCode::NOT_FOUND,
-            "Fotos nicht freigegeben",
-            &["Die Fotos dieses Zeitraffers sind nicht zum Herunterladen freigegeben."],
-        );
+    if locked(&share, req.headers()) {
+        return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(zip) = ensure_photos_zip(&video).await else {
-        return message_page(
-            &root,
-            StatusCode::NOT_FOUND,
-            "Keine Fotos",
-            &["Zu diesem Zeitraffer liegen keine bearbeiteten Fotos vor."],
-        );
+    if !share.photos {
+        // Not shared: status only, like the hint cases (design decision 52)
+        return hint_status(Hint::Invalid);
+    }
+    let Some(zip) = ensure_photos_zip(&video, !share.metadata).await else {
+        return hint_status(Hint::Invalid);
     };
     let mut res = serve_file(zip, req).await;
     let value = format!(
@@ -1602,18 +1782,20 @@ async fn share_photos(
 
 /// ZIP of the folder's `images/`, made again when a photo was added or
 /// taken out since.
-async fn ensure_photos_zip(video: &std::path::Path) -> Option<PathBuf> {
+async fn ensure_photos_zip(video: &std::path::Path, plain: bool) -> Option<PathBuf> {
     let dir = video.parent()?.to_path_buf();
     let _guard = ZIP_LOCK.lock().await;
-    let made = tokio::task::spawn_blocking(move || build_photos_zip(&dir))
+    let made = tokio::task::spawn_blocking(move || build_photos_zip(&dir, plain))
         .await
         .ok()?;
     made.map_err(|e| tracing::warn!("Photos ZIP: {e}")).ok()
 }
 
-fn build_photos_zip(dir: &std::path::Path) -> std::io::Result<PathBuf> {
+/// `plain`: without metadata (design decision 50) - the names `Foto-001.jpg` …
+/// instead of `<date>_<asset id>.jpg`, no EXIF and no file times.
+fn build_photos_zip(dir: &std::path::Path, plain: bool) -> std::io::Result<PathBuf> {
     let images = dir.join("images");
-    let zip = dir.join(PHOTOS_ZIP);
+    let zip = dir.join(if plain { PHOTOS_ZIP_PLAIN } else { PHOTOS_ZIP });
     let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified());
     let mut files: Vec<PathBuf> = std::fs::read_dir(&images)?
         .flatten()
@@ -1640,12 +1822,21 @@ fn build_photos_zip(dir: &std::path::Path) -> std::io::Result<PathBuf> {
             return Ok(zip);
         }
     }
-    let entries: Vec<(String, PathBuf)> = files
-        .into_iter()
-        .filter_map(|f| Some((f.file_name()?.to_str()?.to_string(), f)))
-        .collect();
+    let entries: Vec<(String, PathBuf)> = if plain {
+        plain_names(files)
+    } else {
+        files
+            .into_iter()
+            .filter_map(|f| Some((f.file_name()?.to_str()?.to_string(), f)))
+            .collect()
+    };
     let tmp = dir.join(format!("share-photos-{}.tmp", new_token()));
-    if let Err(e) = crate::web::zip_store::write_stored(&tmp, &entries) {
+    let written = if plain {
+        crate::web::zip_store::write_plain(&tmp, &entries)
+    } else {
+        crate::web::zip_store::write_stored(&tmp, &entries)
+    };
+    if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -1658,11 +1849,32 @@ fn build_photos_zip(dir: &std::path::Path) -> std::io::Result<PathBuf> {
     Ok(zip)
 }
 
+/// Names without metadata, in the order of the photos: `Foto-001.jpg` …
+fn plain_names(files: Vec<PathBuf>) -> Vec<(String, PathBuf)> {
+    let width = files.len().to_string().len().max(3);
+    files
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let ext = f
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("jpg")
+                .to_ascii_lowercase();
+            (format!("Foto-{:0width$}.{ext}", i + 1), f)
+        })
+        .collect()
+}
+
 /// Title of the share page: the link's title or, for a link without one, the
 /// name of the timelapse (as the app suggests it: "Zeitraffer – <name>").
 async fn page_title(share: &Share, output_dir: &std::path::Path) -> String {
     if !share.title.is_empty() {
         return share.title.clone();
+    }
+    if !share.metadata {
+        // No person's name (design decision 50)
+        return fallback_title(None, "");
     }
     let run = crate::run_info::read(&output_dir.join(&share.folder)).await;
     let name = run
@@ -1693,6 +1905,10 @@ fn fallback_title(person_name: Option<String>, folder: &str) -> String {
 /// File name of a download (without extension): the title (or folder) in plain characters.
 fn download_name(share: &Share) -> String {
     let src = if share.title.trim().is_empty() {
+        if !share.metadata {
+            // The folder carries the person's name (design decision 50)
+            return "Zeitraffer".into();
+        }
         &share.folder
     } else {
         &share.title
@@ -1719,13 +1935,16 @@ async fn share_poster(
     Path(path): Path<SharePath>,
     req: Request,
 ) -> Response {
-    let Some(root) = path.root().await else {
-        return not_available(Lookup::Missing, "", req.headers());
-    };
+    if path.root().await.is_none() {
+        return hint_status(Hint::Invalid);
+    }
     let token = path.token;
     let video = match lookup(&state, &token).await {
+        Lookup::Found(s, _) if locked(&s, req.headers()) => {
+            return StatusCode::FORBIDDEN.into_response()
+        }
         Lookup::Found(_, v) => v,
-        other => return not_available(other, &root, req.headers()),
+        Lookup::Hint(h) => return hint_status(h),
     };
     match ensure_poster(&video).await {
         Some(poster) => serve_file(poster, req).await,
@@ -1774,6 +1993,8 @@ async fn ensure_poster(video: &std::path::Path) -> Option<PathBuf> {
             ])
             .arg(video)
             .args([
+                "-map_metadata",
+                "-1",
                 "-frames:v",
                 "1",
                 "-vf",
@@ -1796,35 +2017,40 @@ async fn ensure_poster(video: &std::path::Path) -> Option<PathBuf> {
     None
 }
 
-/// Info page of the public port, same look as the Mosaik-Share pages.
-fn message_page(root: &str, status: StatusCode, title: &str, paragraphs: &[&str]) -> Response {
-    message_page_in(root, status, false, title, paragraphs)
-}
-
-/// Message page in German or (`english`) English.
-fn message_page_in(
+/// The card of the hint and password pages (design decision 52, like the
+/// login card): word mark, kicker, title, sentence, help sentence and `form`
+/// (HTML); below the card the sentence about the brand and the link to the
+/// other language. `reason` is the `grund` of the Umami event `Hinweis`.
+/// Nothing of the link's content, not even its code.
+fn card_html(
     root: &str,
-    status: StatusCode,
     english: bool,
     title: &str,
-    paragraphs: &[&str],
-) -> Response {
-    let (lang, about) = if english {
+    sentence: &str,
+    help: &str,
+    form: &str,
+    reason: &str,
+) -> String {
+    let (lang, about, other) = if english {
         (
             "en",
-            "Timelapse videos are shared here. A video only opens with the personal link you were given.",
+            "Timelapse videos are shared here. A video only opens with the personal link you received.",
+            r#"<a href="?lang=de" hreflang="de" lang="de">Deutsch</a>"#,
         )
     } else {
         (
             "de",
             "Hier werden Zeitraffer-Videos geteilt. Ein Video öffnet sich nur mit dem persönlichen Link, den du bekommen hast.",
+            r#"<a href="?lang=en" hreflang="en" lang="en">English</a>"#,
         )
     };
-    let text: String = paragraphs
-        .iter()
-        .map(|p| format!("<p>{}</p>", esc(p)))
-        .collect();
-    let html = format!(
+    let help = if help.is_empty() {
+        String::new()
+    } else {
+        format!("\n  <p class=\"h\">{}</p>", esc(help))
+    };
+    let umami = crate::web::analytics::hint_tag(root, reason);
+    format!(
         r#"<!DOCTYPE html>
 <html lang="{lang}">
 <head>
@@ -1834,26 +2060,36 @@ fn message_page_in(
 <meta name="referrer" content="no-referrer">
 <link rel="icon" type="image/svg+xml" href="{root}/favicon.svg">
 <title>Face-Timelapse</title>
-<style>
+{umami}<style>
   /* App palette (Mosaik design template), follows the system theme */
-  :root {{ --bg: #f4f4f2; --card: #fff; --text: #23272b; --muted: #667; --line: #dcdcd8; --accent: #2f6f8f; --on-accent: #fff; --shadow: rgba(0, 0, 0, .15); color-scheme: light; }}
+  :root {{ --bg: #f4f4f2; --card: #fff; --text: #23272b; --muted: #667; --line: #dcdcd8; --accent: #2f6f8f; --on-accent: #fff; --err: #a4262c; --shadow: rgba(0, 0, 0, .15); color-scheme: light; }}
   @media (prefers-color-scheme: dark) {{
-    :root {{ --bg: #17191b; --card: #222528; --text: #e8e8e6; --muted: #a0a4a8; --line: #3a3e42; --accent: #6db3d6; --on-accent: #111; --shadow: rgba(0, 0, 0, .5); color-scheme: dark; }}
+    :root {{ --bg: #17191b; --card: #222528; --text: #e8e8e6; --muted: #a0a4a8; --line: #3a3e42; --accent: #6db3d6; --on-accent: #111; --err: #ff8a8f; --shadow: rgba(0, 0, 0, .5); color-scheme: dark; }}
   }}
   * {{ box-sizing: border-box; }}
   html, body {{ margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
     font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }}
-  body {{ display: flex; align-items: center; justify-content: center; min-height: 100vh;
+  /* Hint page of a shared link (design decision 52) */
+  body {{ display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh;
     padding: max(24px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); }}
-  main {{ background: var(--card); border-radius: 14px; padding: 32px 28px; max-width: 460px; width: 100%; text-align: center;
-    box-shadow: 0 10px 40px var(--shadow); }}
+  main {{ width: 100%; max-width: 400px; background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+    padding: 32px 28px; text-align: center; box-shadow: 0 10px 40px var(--shadow); }}
   /* Word mark: brand/timelapse-logo.svg inline, in the accent of the theme */
-  .logo {{ height: 36px; display: flex; justify-content: center; align-items: center; margin-bottom: 18px; }}
-  .logo svg {{ fill: var(--accent); }}
-  h1 {{ font-size: 22px; margin: 0 0 6px; font-weight: 600; }}
-  .kicker {{ color: var(--muted); font-size: 13px; letter-spacing: .06em; text-transform: uppercase; margin: 0 0 14px; }}
-  p {{ margin: 0 0 12px; color: var(--text); }}
-  p.muted {{ color: var(--muted); font-size: 14px; margin: 18px 0 0; }}
+  .logo {{ height: 65px; display: flex; justify-content: center; align-items: center; margin-bottom: 18px; }}
+  .logo svg {{ fill: var(--accent); max-width: 100%; }}
+  .kicker {{ color: var(--muted); font-size: 13px; letter-spacing: .06em; text-transform: uppercase; margin: 0 0 18px; }}
+  h1 {{ font-size: 22px; font-weight: 600; margin: 0 0 10px; overflow-wrap: anywhere; }}
+  .s {{ margin: 0 0 8px; }}
+  .h {{ margin: 0; color: var(--muted); font-size: 15px; }}
+  footer {{ max-width: 400px; margin: 16px 0 0; text-align: center; color: var(--muted); font-size: 13px; }}
+  footer a {{ color: var(--muted); }}
+  /* Password prompt (design decision 49) */
+  form {{ text-align: left; margin-top: 18px; }}
+  input {{ width: 100%; font: 16px system-ui, sans-serif; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0 0 14px; }}
+  input.bad {{ border-color: var(--err); }}
+  .go {{ width: 100%; background: var(--accent); color: var(--on-accent); border: 0; border-radius: 8px; padding: 11px; font: 600 15px system-ui, sans-serif; cursor: pointer; }}
+  .go:disabled {{ opacity: .6; cursor: default; }}
+  .errbox {{ background: color-mix(in srgb, var(--err) 12%, transparent); color: var(--err); border-radius: 8px; padding: 10px 12px; font-size: 14px; margin: 0 0 14px; }}
 </style>
 </head>
 <body>
@@ -1861,14 +2097,307 @@ fn message_page_in(
   <div class="logo" aria-hidden="true"><svg viewBox="0 0 118 22" width="118" height="22"><rect width="16" height="22" rx="2" opacity=".2"/><rect x="20" width="16" height="22" rx="2" opacity=".4"/><rect x="40" width="16" height="22" rx="2" opacity=".6"/><rect x="60" width="16" height="22" rx="2" opacity=".8"/><rect x="80" width="16" height="22" rx="2"/><path d="M104 2 118 11 104 20z"/></svg></div>
   <p class="kicker">Face-Timelapse</p>
   <h1>{t}</h1>
-  {text}
-  <p class="muted">{about}</p>
+  <p class="s">{sentence}</p>{help}
+  {form}
 </main>
+<footer>{about}<br>{other}</footer>
 </body>
 </html>"#,
         t = esc(title),
+        sentence = esc(sentence),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Password (design decision 49)
+// ---------------------------------------------------------------------------
+
+/// Shortest and longest password.
+const MIN_PASSWORD: usize = 4;
+const MAX_PASSWORD: usize = 200;
+/// PBKDF2 rounds of new hashes (the stored hash names its own).
+const PBKDF2_ROUNDS: u32 = 100_000;
+/// Unlock cookie: name and lifetime (30 days, as in Smart Albums).
+const UNLOCK_COOKIE: &str = "ftpw";
+const UNLOCK_SECONDS: u32 = 30 * 24 * 60 * 60;
+
+type HmacSha256 = hmac::Hmac<sha2::Sha256>;
+
+fn password_ok(p: &str) -> bool {
+    (MIN_PASSWORD..=MAX_PASSWORD).contains(&p.chars().count())
+}
+
+/// PBKDF2-HMAC-SHA256 (RFC 8018) into `out`.
+fn pbkdf2(password: &[u8], salt: &[u8], rounds: u32, out: &mut [u8]) {
+    use hmac::Mac;
+    let keyed = HmacSha256::new_from_slice(password).expect("HMAC takes any key length");
+    for (i, chunk) in out.chunks_mut(32).enumerate() {
+        let mut mac = keyed.clone();
+        mac.update(salt);
+        mac.update(&(i as u32 + 1).to_be_bytes());
+        let mut u = mac.finalize().into_bytes();
+        let mut t = u;
+        for _ in 1..rounds {
+            let mut mac = keyed.clone();
+            mac.update(&u);
+            u = mac.finalize().into_bytes();
+            t.iter_mut().zip(u.iter()).for_each(|(a, b)| *a ^= b);
+        }
+        chunk.copy_from_slice(&t[..chunk.len()]);
+    }
+}
+
+/// `pbkdf2-sha256$<rounds>$<salt hex>$<hash hex>`, with a random salt.
+fn hash_password(password: &str) -> String {
+    let salt: [u8; 16] = rand::random();
+    hash_with(password, &salt, PBKDF2_ROUNDS)
+}
+
+fn hash_with(password: &str, salt: &[u8], rounds: u32) -> String {
+    let mut out = [0u8; 32];
+    pbkdf2(password.as_bytes(), salt, rounds, &mut out);
+    let hex = crate::web::auth::hex;
+    format!("pbkdf2-sha256${rounds}${}${}", hex(salt), hex(&out))
+}
+
+/// Whether `password` matches the stored `hash` (constant time).
+fn verify_password(password: &str, hash: &str) -> bool {
+    let mut parts = hash.split('$');
+    let (Some("pbkdf2-sha256"), Some(rounds), Some(salt), Some(_), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    let (Ok(rounds), Some(salt)) = (rounds.parse::<u32>(), unhex(salt)) else {
+        return false;
+    };
+    if rounds == 0 || rounds > 10_000_000 {
+        return false;
+    }
+    let again = hash_with(password, &salt, rounds);
+    again.as_bytes().ct_eq(hash.as_bytes()).into()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// Key of the unlock cookies, `.share-key` next to the share file.
+fn share_key() -> &'static [u8; 32] {
+    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let dir = store_path()
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        crate::web::auth::load_key(&dir, ".share-key")
+    })
+}
+
+/// Value of the unlock cookie of one link and password hash: a new password
+/// ends all unlocks.
+fn unlock_value(key: &[u8], token: &str, hash: &str) -> String {
+    use hmac::Mac;
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC takes any key length");
+    mac.update(token.as_bytes());
+    mac.update(b"\0");
+    mac.update(hash.as_bytes());
+    crate::web::auth::hex(&mac.finalize().into_bytes())[..40].to_string()
+}
+
+/// Whether the link has a password and this request has not unlocked it.
+fn locked(share: &Share, headers: &HeaderMap) -> bool {
+    let Some(hash) = &share.password else {
+        return false;
+    };
+    let want = unlock_value(share_key(), &share.token, hash);
+    !crate::web::auth::cookie(headers, UNLOCK_COOKIE)
+        .is_some_and(|c| bool::from(c.as_bytes().ct_eq(want.as_bytes())))
+}
+
+/// Wrong passwords per address (5, then 5 minutes; as the login).
+static FAILS: LazyLock<crate::web::lockout::MemoryFails> =
+    LazyLock::new(crate::web::lockout::MemoryFails::default);
+
+/// Seconds until `ip` may try again, 0 = free.
+fn fails_retry(ip: IpAddr) -> u64 {
+    FAILS.retry_after(ip, Utc::now().timestamp())
+}
+
+/// Countdown of the locked password prompt (`data-wait` seconds).
+const COUNTDOWN_JS: &str = "\n  <script>(function () { var b = document.querySelector('.go'), i = document.querySelector('input[name=pw]'), s = +b.dataset.wait, t = b.dataset.label; function tick() { if (s <= 0) { b.disabled = false; i.disabled = false; b.textContent = t; return; } b.textContent = t + ' (' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') + ')'; s--; setTimeout(tick, 1000); } tick(); })();</script>";
+
+/// What the password page shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PasswordAsk {
+    Ask,
+    Wrong,
+    /// Too many tries: seconds to wait.
+    Locked(u64),
+}
+
+/// The password prompt of a link: 200, wrong 401, locked 429. The form
+/// posts to the page's own address, so the code is not in the page.
+fn password_page(root: &str, english: bool, ask: PasswordAsk) -> Response {
+    let (title, line, placeholder, button, wrong, too_many) = if english {
+        (
+            "Password",
+            "This page is protected by a password.",
+            "Password",
+            "Open",
+            "Wrong password.",
+            "Too many attempts. Please try again in 5 minutes.",
+        )
+    } else {
+        (
+            "Passwort",
+            "Diese Seite ist mit einem Passwort geschützt.",
+            "Passwort",
+            "Öffnen",
+            "Passwort falsch.",
+            "Zu viele Versuche. Bitte in 5 Minuten wieder versuchen.",
+        )
+    };
+    let (status, error, bad, disabled) = match ask {
+        PasswordAsk::Ask => (StatusCode::OK, "", "", ""),
+        PasswordAsk::Wrong => (StatusCode::UNAUTHORIZED, wrong, " class=\"bad\"", ""),
+        PasswordAsk::Locked(_) => (StatusCode::TOO_MANY_REQUESTS, too_many, "", " disabled"),
+    };
+    let errbox = if error.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<div class=\"errbox\" role=\"alert\">{}</div>\n    ",
+            esc(error)
+        )
+    };
+    // Locked: the button counts the wait down and comes back at 0
+    let (label, wait, script) = match ask {
+        PasswordAsk::Locked(secs) => (
+            format!("{button} ({}:{:02})", secs / 60, secs % 60),
+            format!(" data-wait=\"{secs}\" data-label=\"{button}\""),
+            COUNTDOWN_JS,
+        ),
+        _ => (button.to_string(), String::new(), ""),
+    };
+    let form = format!(
+        "<form method=\"post\">\n    {errbox}<input type=\"password\" name=\"pw\" placeholder=\"{placeholder}\" aria-label=\"{placeholder}\" autocomplete=\"current-password\" required autofocus{bad}{disabled}>\n    <button class=\"go\" type=\"submit\"{disabled}{wait}>{label}</button>\n  </form>{script}",
     );
-    (status, Html(html)).into_response()
+    let mut res = (
+        status,
+        Html(card_html(root, english, title, line, "", &form, "passwort")),
+    )
+        .into_response();
+    let headers = res.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let PasswordAsk::Locked(secs) = ask {
+        if let Ok(v) = HeaderValue::from_str(&secs.to_string()) {
+            headers.insert(header::RETRY_AFTER, v);
+        }
+    }
+    res
+}
+
+#[derive(Deserialize)]
+struct UnlockForm {
+    #[serde(default)]
+    pw: String,
+}
+
+/// `POST /<prefix>/<token>/`: the password from the prompt. Right: unlock
+/// cookie and back to the page (303); wrong: the prompt again (401); too
+/// many tries: 429.
+async fn share_unlock(
+    State(state): State<AppState>,
+    Path(path): Path<SharePath>,
+    req: Request,
+) -> Response {
+    let headers = req.headers().clone();
+    let query = req.uri().query().map(str::to_string);
+    let Some(root) = path.root().await else {
+        return not_available(
+            Hint::Invalid,
+            &current_prefix().await,
+            &headers,
+            query.as_deref(),
+        );
+    };
+    let share = match lookup(&state, &path.token).await {
+        Lookup::Found(s, _) => *s,
+        Lookup::Hint(h) => return not_available(h, &root, &headers, query.as_deref()),
+    };
+    // Back to the page, in the language chosen on it
+    let lang = match query.as_deref() {
+        Some(q) if q.split('&').any(|p| p == "lang=en") => "?lang=en",
+        Some(q) if q.split('&').any(|p| p == "lang=de") => "?lang=de",
+        _ => "",
+    };
+    let page = format!("{root}/{}/{lang}", share.token);
+    let back = || {
+        (
+            StatusCode::SEE_OTHER,
+            [
+                (header::LOCATION, page.clone()),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ],
+        )
+    };
+    let Some(hash) = share.password.clone() else {
+        return back().into_response();
+    };
+    let english = english(&headers, query.as_deref());
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip());
+    let ip = crate::web::auth::client_ip(peer, &headers);
+    let secs = fails_retry(ip);
+    if secs > 0 {
+        return password_page(&root, english, PasswordAsk::Locked(secs));
+    }
+    let pw = match axum::Form::<UnlockForm>::from_request(req, &state).await {
+        Ok(axum::Form(f)) => f.pw,
+        Err(_) => String::new(),
+    };
+    let ok = !pw.is_empty() && {
+        let hash = hash.clone();
+        tokio::task::spawn_blocking(move || verify_password(&pw, &hash))
+            .await
+            .unwrap_or(false)
+    };
+    if !ok {
+        let now = Utc::now().timestamp();
+        FAILS.failed(ip, now);
+        let ask = match FAILS.retry_after(ip, now) {
+            0 => PasswordAsk::Wrong,
+            secs => PasswordAsk::Locked(secs),
+        };
+        return password_page(&root, english, ask);
+    }
+    FAILS.succeeded(ip);
+    let mut cookie = format!(
+        "{UNLOCK_COOKIE}={}; Path={root}/{}; Max-Age={UNLOCK_SECONDS}; HttpOnly; SameSite=Lax",
+        unlock_value(share_key(), &share.token, &hash),
+        share.token
+    );
+    if crate::web::auth::is_https(&headers) {
+        cookie.push_str("; Secure");
+    }
+    let mut res = back().into_response();
+    if let Ok(v) = HeaderValue::from_str(&cookie) {
+        res.headers_mut().insert(header::SET_COOKIE, v);
+    }
+    res
 }
 
 #[cfg(test)]
@@ -1923,11 +2452,13 @@ mod tests {
             expires_at: Some(now - Duration::seconds(1)),
             download: false,
             photos: false,
+            metadata: true,
             views: 0,
             last_viewed_at: None,
             view_days: BTreeMap::new(),
             active: true,
             off_since: None,
+            password: None,
         };
         assert_eq!(
             download_name(&Share {
@@ -1964,12 +2495,148 @@ mod tests {
             expires_at,
             download: false,
             photos: false,
+            metadata: true,
             views: 0,
             last_viewed_at: None,
             view_days: BTreeMap::new(),
             active: true,
             off_since: None,
+            password: None,
         }
+    }
+
+    #[test]
+    fn pbkdf2_matches_rfc_7914() {
+        let mut out = [0u8; 64];
+        pbkdf2(b"passwd", b"salt", 1, &mut out);
+        assert_eq!(
+            crate::web::auth::hex(&out),
+            "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783"
+        );
+    }
+
+    #[test]
+    fn passwords_are_hashed_and_checked() {
+        let hash = hash_password("geheim");
+        assert!(hash.starts_with("pbkdf2-sha256$100000$"));
+        assert!(!hash.contains("geheim"));
+        assert!(verify_password("geheim", &hash));
+        assert!(!verify_password("Geheim", &hash));
+        assert_ne!(hash, hash_password("geheim"), "random salt");
+        assert!(!verify_password("geheim", "geheim"));
+        assert!(!verify_password("geheim", "pbkdf2-sha256$0$00$00"));
+        assert!(!verify_password("geheim", "pbkdf2-sha256$1$zz$00"));
+        assert!(password_ok("1234") && password_ok("äöüé"));
+        assert!(!password_ok("abc") && !password_ok(""));
+        assert!(!password_ok(&"x".repeat(MAX_PASSWORD + 1)));
+    }
+
+    #[test]
+    fn password_hash_never_reaches_the_ui() {
+        let mut s = share("a", None);
+        s.password = Some(hash_with("geheim", b"salt", 1));
+        let json = serde_json::to_value(info(s.clone(), "https://x.ch")).unwrap();
+        assert_eq!(json["protected"], true);
+        assert!(json.get("password").is_none());
+        assert!(!json.to_string().contains("pbkdf2"));
+        let listed = serde_json::to_value(listed(&s, None, "", "https://ft.example.com")).unwrap();
+        assert_eq!(listed["protected"], true);
+        assert!(!listed.to_string().contains("pbkdf2"));
+        // Saved in the share file as hash only
+        let saved = serde_json::to_string(&s).unwrap();
+        assert!(saved.contains("pbkdf2-sha256$1$") && !saved.contains("geheim"));
+        let open = serde_json::to_value(info(share("b", None), "")).unwrap();
+        assert_eq!(open["protected"], false);
+    }
+
+    #[test]
+    fn change_sets_and_removes_the_password() {
+        let mut s = share("a", None);
+        let now = Utc::now();
+        let set = Change {
+            password: Some(Some("geheim".into())),
+            ..Change::default()
+        };
+        apply_change(&mut s, &set, now).unwrap();
+        assert!(verify_password("geheim", s.password.as_deref().unwrap()));
+        let keep = Change {
+            download: Some(true),
+            ..Change::default()
+        };
+        let before = s.password.clone();
+        apply_change(&mut s, &keep, now).unwrap();
+        assert_eq!(s.password, before);
+        let remove = Change {
+            password: Some(None),
+            ..Change::default()
+        };
+        apply_change(&mut s, &remove, now).unwrap();
+        assert_eq!(s.password, None);
+    }
+
+    #[test]
+    fn unlock_cookie_opens_only_its_link() {
+        let mut s = share("tok1", None);
+        assert!(!locked(&s, &HeaderMap::new()), "no password, no prompt");
+        let hash = hash_with("geheim", b"salt", 1);
+        s.password = Some(hash.clone());
+        assert!(locked(&s, &HeaderMap::new()));
+        let with = |value: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(
+                header::COOKIE,
+                HeaderValue::from_str(&format!("other=1; {UNLOCK_COOKIE}={value}")).unwrap(),
+            );
+            h
+        };
+        let good = unlock_value(share_key(), "tok1", &hash);
+        assert_eq!(good.len(), 40);
+        assert!(!locked(&s, &with(&good)));
+        // Other link, other password, or garbage: still locked
+        assert!(locked(&s, &with(&unlock_value(share_key(), "tok2", &hash))));
+        let other = hash_with("anders", b"salt", 1);
+        assert!(locked(
+            &s,
+            &with(&unlock_value(share_key(), "tok1", &other))
+        ));
+        assert!(locked(&s, &with("x")));
+    }
+
+    async fn body_text(res: Response) -> String {
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn password_page_asks_without_content() {
+        let res = password_page("/face-timelapses", false, PasswordAsk::Ask);
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        let html = body_text(res).await;
+        assert!(html.contains("<h1>Passwort</h1>"));
+        assert!(html.contains("Diese Seite ist mit einem Passwort geschützt."));
+        assert!(html.contains(r#"<form method="post">"#) && !html.contains("tok1"));
+        assert!(html.contains(r#"<p class="kicker">Face-Timelapse</p>"#));
+        assert!(html.contains(r#"name="pw""#) && html.contains(">Öffnen</button>"));
+        assert!(!html.contains("og:") && !html.contains("video") && !html.contains("errbox\""));
+
+        let res = password_page("/face-timelapses", true, PasswordAsk::Wrong);
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        let html = body_text(res).await;
+        assert!(html.contains("Wrong password.") && html.contains(r#"class="bad""#));
+        assert!(html.contains(">Open</button>"));
+
+        let res = password_page("/face-timelapses", false, PasswordAsk::Locked(90));
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(res.headers()[header::RETRY_AFTER], "90");
+        let html = body_text(res).await;
+        assert!(html.contains("Zu viele Versuche. Bitte in 5 Minuten wieder versuchen."));
+        assert!(html.contains(
+            r#"type="submit" disabled data-wait="90" data-label="Öffnen">Öffnen (1:30)</button>"#
+        ));
+        assert!(html.contains("<script>(function () {"));
     }
 
     #[test]
@@ -2190,8 +2857,9 @@ mod tests {
         for tail in ["video.mp4", "poster.jpg", "photos.zip"] {
             let (status, body) =
                 call(public(), "GET", &format!("/face-timelapses/{token}/{tail}")).await;
+            // Status only, no page (design decision 52)
             assert_eq!(status, StatusCode::NOT_FOUND, "{tail}");
-            assert!(body.contains("Dieser Link gilt nicht"), "{tail}");
+            assert_eq!(body, "", "{tail}");
         }
         // Old link forms and other prefixes are not valid (no redirect)
         for path in [
@@ -2202,12 +2870,20 @@ mod tests {
         ] {
             let (status, body) = call(public(), "GET", &path).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
-            assert!(!body.contains("/face-timelapses/favicon.svg"), "{path}");
+            assert!(!body.contains(&token), "{path}");
         }
         let (status, _) = call(public(), "GET", "/face-timelapses/favicon.svg").await;
         assert_eq!(status, StatusCode::OK);
-        let (_, body) = call(public(), "GET", "/").await;
-        assert!(body.contains("…/face-timelapses/ und dann"));
+        // The base address: its own hint, with the event reason "basis"
+        for path in ["/", "/face-timelapses/", "/face-timelapses"] {
+            let (status, body) = call(public(), "GET", path).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+            assert!(
+                body.contains("<h1>Hier liegt kein Zeitraffer</h1>"),
+                "{path}"
+            );
+            assert!(body.contains("Öffne den ganzen Link, den du bekommen hast."));
+        }
         let (_, body) = call(public(), "GET", "/robots.txt").await;
         assert_eq!(
             body,
@@ -2402,6 +3078,18 @@ mod tests {
             HeaderValue::from_static("en-GB,en;q=0.9,de;q=0.8"),
         );
         assert!(visitor_english(&h));
+        // The first German or English entry decides, else German
+        for (v, en) in [
+            ("fr-CH,en;q=0.9,de;q=0.8", true),
+            ("fr,it;q=0.9", false),
+            ("es, de-AT;q=0.5, en", false),
+            ("EN-us", true),
+            ("eno,en", true),
+            ("dev,de", false),
+        ] {
+            h.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_str(v).unwrap());
+            assert_eq!(visitor_english(&h), en, "{v}");
+        }
         // Noon UTC is the same day in every zone from UTC-11 to UTC+11
         let from = "2026-12-24T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
         assert_eq!(
@@ -2415,41 +3103,121 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_link_shows_only_the_hint() {
-        let html = not_available(
-            Lookup::NotYet(Utc::now()),
+    async fn hint_pages_per_case() {
+        let from = "2026-12-24T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let cases = [
+            (
+                Hint::Invalid,
+                404,
+                "Dieser Link gilt nicht (mehr)",
+                "ungueltig",
+            ),
+            (
+                Hint::Expired,
+                410,
+                "Dieser Link gilt nicht (mehr)",
+                "abgelaufen",
+            ),
+            (Hint::Off, 403, "Link nicht aktiv", "nicht-aktiv"),
+            (
+                Hint::NotYet(from),
+                403,
+                "Dieser Link gilt noch nicht",
+                "noch-nicht",
+            ),
+            (Hint::Base, 404, "Hier liegt kein Zeitraffer", "basis"),
+        ];
+        for (hint, status, title, reason) in cases {
+            assert_eq!(hint.reason(), reason);
+            let res = not_available(hint, "/face-timelapses", &HeaderMap::new(), None);
+            assert_eq!(res.status().as_u16(), status, "{reason}");
+            assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+            let html = body_text(res).await;
+            assert!(
+                html.contains(&format!("<h1>{}</h1>", esc(title))),
+                "{reason}"
+            );
+            assert!(html.contains(r#"<p class="kicker">Face-Timelapse</p>"#));
+            assert!(html.contains("<p class=\"h\">"));
+            assert!(html.contains("Hier werden Zeitraffer-Videos geteilt."));
+            assert!(html.contains(r#"<a href="?lang=en""#));
+            assert!(!html.contains("<video") && !html.contains("og:"));
+            // Video, poster, ZIP: the same status, no page
+            let res = hint_status(hint);
+            assert_eq!(res.status().as_u16(), status);
+            assert_eq!(body_text(res).await, "");
+        }
+        let html = body_text(not_available(
+            Hint::NotYet(from),
             "/face-timelapses",
             &HeaderMap::new(),
-        );
-        assert_eq!(html.status(), StatusCode::FORBIDDEN);
-        let body = axum::body::to_bytes(html.into_body(), 1 << 20)
-            .await
-            .unwrap();
-        let body = String::from_utf8(body.to_vec()).unwrap();
-        assert!(body.contains("ab ") && body.contains("gültig."));
-        assert!(!body.contains("<video"));
+            None,
+        ))
+        .await;
+        assert!(html.contains("Dieser Link ist ab 24.12.2026 gültig."));
+        assert!(html.contains("Öffne ihn ab diesem Tag nochmals."));
+        // English: from the browser or the language link
+        let mut h = HeaderMap::new();
+        h.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_static("en-GB"));
+        let html = body_text(not_available(Hint::Off, "/f", &h, None)).await;
+        assert!(html.contains("<h1>Link not active</h1>") && html.contains(r#"<html lang="en">"#));
+        assert!(html.contains("Timelapse videos are shared here."));
+        assert!(html.contains(r#"<a href="?lang=de""#));
+        let html = body_text(not_available(Hint::Expired, "/f", &h, Some("lang=de"))).await;
+        assert!(html.contains("<h1>Dieser Link gilt nicht (mehr)</h1>"));
+        let html = body_text(not_available(
+            Hint::NotYet(from),
+            "/f",
+            &HeaderMap::new(),
+            Some("x=1&lang=en"),
+        ))
+        .await;
+        assert!(html.contains("This link is valid from 24 Dec 2026."));
+        let html = body_text(not_available(Hint::Base, "/f", &h, None)).await;
+        assert!(html.contains("There is no timelapse here"));
+    }
+
+    #[test]
+    fn hint_order_first_case_wins() {
+        let now = Utc::now();
+        // Expired, off and not yet valid at once
+        let mut s = share("a", Some(now - Duration::days(1)));
+        s.active = false;
+        s.valid_from = Some(now + Duration::days(1));
+        assert_eq!(check(&s, false, now), Some(Hint::Invalid));
+        assert_eq!(check(&s, true, now), Some(Hint::Expired));
+        s.expires_at = None;
+        assert_eq!(check(&s, true, now), Some(Hint::Off));
+        s.active = true;
+        assert!(matches!(check(&s, true, now), Some(Hint::NotYet(_))));
+        s.valid_from = None;
+        assert_eq!(check(&s, true, now), None);
     }
 
     #[tokio::test]
-    async fn switched_off_link_shows_only_the_hint() {
-        let html = not_available(Lookup::Off, "/face-timelapses", &HeaderMap::new());
-        assert_eq!(html.status(), StatusCode::FORBIDDEN);
-        let body = axum::body::to_bytes(html.into_body(), 1 << 20)
-            .await
-            .unwrap();
-        let body = String::from_utf8(body.to_vec()).unwrap();
-        assert!(body.contains("Link nicht aktiv"));
-        assert!(body.contains("Dieser Link ist im Moment nicht aktiv."));
-        assert!(!body.contains("<video") && !body.contains("og:image"));
-        let mut h = HeaderMap::new();
-        h.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_static("en-GB"));
-        let html = not_available(Lookup::Off, "/face-timelapses", &h);
-        let body = axum::body::to_bytes(html.into_body(), 1 << 20)
-            .await
-            .unwrap();
-        assert!(String::from_utf8(body.to_vec())
-            .unwrap()
-            .contains("Link not active"));
+    async fn hint_pages_never_show_the_code() {
+        let token = "Zq81TokenNeverShown";
+        for hint in [Hint::Invalid, Hint::Expired, Hint::Off, Hint::Base] {
+            let html = body_text(not_available(
+                hint,
+                "/face-timelapses",
+                &HeaderMap::new(),
+                None,
+            ))
+            .await;
+            assert!(!html.contains(token));
+        }
+        for ask in [
+            PasswordAsk::Ask,
+            PasswordAsk::Wrong,
+            PasswordAsk::Locked(30),
+        ] {
+            let html = body_text(password_page("/face-timelapses", false, ask)).await;
+            assert!(
+                !html.contains("action="),
+                "the form posts to its own address"
+            );
+        }
     }
 
     #[test]
@@ -2565,13 +3333,22 @@ mod tests {
             "actions",
             "active",
             "download",
+            "metadata",
         ] {
             assert!(json.get(key).is_some(), "{key}");
         }
         assert_eq!(json["revocable"], true);
         assert_eq!(
             json["actions"],
-            serde_json::json!(["expiry", "validFrom", "download", "off", "delete"])
+            serde_json::json!([
+                "expiry",
+                "validFrom",
+                "download",
+                "metadata",
+                "password",
+                "off",
+                "delete"
+            ])
         );
         assert_eq!(json["active"], true);
         assert!(json["offSince"].is_null());
@@ -2639,9 +3416,24 @@ mod tests {
                 ..Change::default()
             })
         );
+        assert_eq!(
+            parse_change(br#"{"password":"geheim"}"#),
+            Ok(Change {
+                password: Some(Some("geheim".into())),
+                ..Change::default()
+            })
+        );
+        assert_eq!(
+            parse_change(br#"{"password":null}"#),
+            Ok(Change {
+                password: Some(None),
+                ..Change::default()
+            })
+        );
         let field = |body: &[u8]| parse_change(body).unwrap_err().field;
-        assert_eq!(field(br#"{"password":"x"}"#), Some("password"));
-        assert_eq!(field(br#"{"password":null}"#), Some("password"));
+        assert_eq!(field(br#"{"password":"abc"}"#), Some("password"));
+        assert_eq!(field(br#"{"password":""}"#), Some("password"));
+        assert_eq!(field(br#"{"password":1234}"#), Some("password"));
         assert_eq!(field(br#"{"active":"aus"}"#), Some("active"));
         assert_eq!(field(br#"{"expires":"morgen"}"#), Some("expires"));
         assert_eq!(field(br#"{"validFrom":5}"#), Some("validFrom"));
@@ -2689,6 +3481,8 @@ mod tests {
             valid_from: Some(Some(t("2027-01-01T23:00:00Z"))),
             download: Some(true),
             active: Some(false),
+            password: None,
+            metadata: None,
         };
         apply_change(&mut s, &good, now).unwrap();
         assert!(!s.active);
@@ -2712,6 +3506,8 @@ mod tests {
                 valid_from: Some(None),
                 download: None,
                 active: Some(true),
+                password: None,
+                metadata: None,
             },
             now,
         )
@@ -2724,6 +3520,66 @@ mod tests {
         }))
         .unwrap();
         assert!(old.active);
+        assert!(old.metadata);
+    }
+
+    #[test]
+    fn change_switches_metadata() {
+        let c = parse_change(br#"{"metadata": false}"#).unwrap();
+        assert_eq!(c.metadata, Some(false));
+        let e = parse_change(br#"{"metadata": "no"}"#).unwrap_err();
+        assert_eq!(e.field, Some("metadata"));
+        // All or nothing: one bad field, no change
+        let e = parse_change(br#"{"download": true, "metadata": 0}"#).unwrap_err();
+        assert_eq!(e.field, Some("metadata"));
+        let mut s = share("abc", None);
+        assert!(s.metadata);
+        apply_change(&mut s, &c, Utc::now()).unwrap();
+        assert!(!s.metadata);
+        let l = listed(&s, Some("Anna".into()), "", "https://ft.example.com");
+        assert!(!l.metadata);
+        assert!(l.actions.contains(&"metadata"));
+    }
+
+    #[tokio::test]
+    async fn no_metadata_hides_the_name() {
+        let mut s = share("abc", None);
+        s.folder = "Anna_Muster_2026-11-12_1430".into();
+        let dir = std::env::temp_dir();
+        assert_eq!(download_name(&s), "Anna_Muster_2026-11-12_1430");
+        s.metadata = false;
+        assert_eq!(download_name(&s), "Zeitraffer");
+        assert_eq!(page_title(&s, &dir).await, "Zeitraffer");
+        // An own title stays
+        s.title = "Sommer 2026".into();
+        assert_eq!(download_name(&s), "Sommer_2026");
+        assert_eq!(page_title(&s, &dir).await, "Sommer 2026");
+    }
+
+    #[test]
+    fn photos_without_metadata_are_numbered() {
+        let files: Vec<PathBuf> = ["2018-05-03T10_00_00_a.jpg", "2019-01-01T08_00_00_b.PNG"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let names: Vec<String> = plain_names(files).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["Foto-001.jpg", "Foto-002.png"]);
+        let dir = std::env::temp_dir().join(format!("ft-zip-{}", new_token()));
+        std::fs::create_dir_all(dir.join("images")).unwrap();
+        std::fs::write(
+            dir.join("images/2018-05-03T10_00_00_a.jpg"),
+            [0xFF, 0xD8, b'x'],
+        )
+        .unwrap();
+        let plain = build_photos_zip(&dir, true).unwrap();
+        let full = build_photos_zip(&dir, false).unwrap();
+        assert_ne!(plain, full);
+        let p = std::fs::read(&plain).unwrap();
+        let f = std::fs::read(&full).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(p.windows(12).any(|w| w == b"Foto-001.jpg"));
+        assert!(!p.windows(10).any(|w| w == b"2018-05-03"));
+        assert!(f.windows(10).any(|w| w == b"2018-05-03"));
     }
 
     #[test]

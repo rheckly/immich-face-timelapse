@@ -261,11 +261,12 @@ zone (`TZ`), only days with views, newest first, the last 365 days. Views from b
 the sum can be smaller than `views`, never larger. With the
 same key, `DELETE /api/internal/shares/<id>` revokes a link like **Revoke** in the app: the link is gone, the
 timelapse stays (`204`; `404` when there is no such link, so repeating it does no harm).
-`actions` says what Smart Albums may change: `["expiry", "validFrom", "download", "off", "delete"]` (links have no
-password); `active` is `false` for a link switched off, `offSince` says since when (`null` while active); `download`
+`actions` says what Smart Albums may change: `["expiry", "validFrom", "download", "metadata", "password", "off", "delete"]`; `metadata` says whether the link shows metadata;
+`protected` is `true` for a link with a password; `active` is `false` for a link switched off, `offSince` says since when (`null` while active); `download`
 tells whether the share page offers the video. With the same key, `PATCH /api/internal/shares/<id>` changes a link, e.g. `{"expires": "2027-01-31T23:00:00Z",
-"download": true}`: `expires` and `validFrom` take an ISO 8601 time or `null` (unlimited, valid at once), `download`
-and `active` take `true`/`false`. All or nothing: an invalid or unsupported field (e.g. `password`) or an empty body changes
+"download": true}`: `expires` and `validFrom` take an ISO 8601 time or `null` (unlimited, valid at once), `download`,
+`metadata` and `active` take `true`/`false`, `password` a text of at least 4 characters (sets or changes it) or `null` (removes
+it). All or nothing: an invalid or unsupported field (e.g. a password that is too short) or an empty body changes
 nothing and gives `400` with `{"error", "field"}`; so does an end not after the start. `200` answers with the changed
 link as in the list, `404` when there is no such link. The address of the link never changes. The key replaces the login
 for these addresses; a wrong key gives 401, without the variable they give 404.
@@ -275,11 +276,48 @@ Switched off, the address stays the same, but opening it gives `403` with the pa
 "Link nicht aktiv", by the visitor's browser language): no video, no photos, no preview and no view counted. Switching
 it on again makes the same address work again.
 
+**Metadata.** Every link has a switch **Show metadata** (on for new links and for links from before 1.0.23). Off:
+the page title and the download names leave out the person's name (an own title stays), the photos in the ZIP are
+named `Foto-001.jpg` … instead of `<date>_<Immich ID>.jpg`, without EXIF/GPS and without file times. The preview
+image (`poster.jpg`) never carries metadata. The video itself stays as it was made: a date burned in with
+**Show the date** and the text of the title cards (including their dates) remain.
+
+**Password.** A link can have a password (switch **Password protected** for a new link, in the share panel and under
+**Shared timelapses**; at least 4 characters, change or remove it any time). Opening the link then shows the page
+"Password" (German "Passwort", by the visitor's browser language) with one field; the right password sets a cookie
+for this link only, valid 30 days for the page, the video, the poster and the photos. Without it there is no content,
+no link preview and no view counted, and video, poster and photos answer `403`. A wrong password gives `401`; after 5
+wrong tries from one address the entry is locked for 5 minutes (`429`). An expired link or one switched off shows its
+own page first, without asking for the password. Only a PBKDF2 hash is stored in `shares.json`, never the password,
+and the app never shows it again. The cookies are signed with a random key in `/app/config/.share-key`; deleting it
+(and restarting) makes all visitors enter the password again, as does a new password.
+
+**Hint page.** A link that may show nothing gets one hint page, the same in all services of the family: a card
+with the word mark, "Face-Timelapse", a title, a sentence and a help sentence, below it a sentence about the service
+and a link to the other language (`?lang=en` / `?lang=de`). The language is the first entry of the browser's
+`Accept-Language` that is German or English, else German. The first case that applies wins:
+
+| Case | Status | Title (English) |
+|---|---|---|
+| Unknown, deleted or not copied completely | `404` | This link is not valid (any more) |
+| Expired | `410` | This link is not valid (any more) |
+| Switched off | `403` | Link not active |
+| Not valid yet | `403` | This link is not valid yet ("valid from 24 Dec 2026") |
+| Password | `200`, wrong `401`, locked `429` | Password |
+| Base address without a code (any other address of port 5001) | `404` | There is no timelapse here |
+
+`video.mp4`, `poster.jpg` and `photos.zip` answer with the same status and no page. The pages contain nothing of the
+link, not even its code, and are sent with `Cache-Control: no-store`, `X-Robots-Tag: noindex` and
+`Referrer-Policy: no-referrer`. With `UMAMI_LINKS_ID` they report to Umami as `<prefix>/` without referrer, plus an
+event `Hinweis` with `grund` = `ungueltig`, `abgelaufen`, `nicht-aktiv`, `noch-nicht`, `passwort` or `basis`;
+without it there is no script. Every Umami call uses the function form of `umami.track`, which sets `url` and
+`referrer` itself; the form `umami.track('name', data)` would send the real address with the code.
+
 Each link has a **title** (up to 120 characters), prefilled with the timelapse's name ("Timelapse – <name>") and
 changeable later under **Shared timelapses**. It is the heading of the share page, the browser tab and the link
 preview (`og:title`, `twitter:title`); a link without a title shows the timelapse's name.
 
-Share links never need a login. Protect the web interface on port 5000 with the login (see below) and keep it
+Share links never need a login (only their own password, if set). Protect the web interface on port 5000 with the login (see below) and keep it
 inside your network or behind your reverse proxy's access control; never publish it like port 5001.
 
 The box **Shared timelapses** (below Settings) lists all links with their validity and views, and lets you copy

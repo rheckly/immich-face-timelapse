@@ -176,7 +176,7 @@ impl Auth {
         tracing::info!("Login on for user '{}'", user);
         let name = std::env::var("LOGIN_NAME").ok();
         Self::with_locks(
-            Some(Login::new(user, password, load_key(config_dir)).with_name(name)),
+            Some(Login::new(user, password, load_key(config_dir, KEY_FILE)).with_name(name)),
             FamilyLogin::from_env(),
             FamilyLockout::from_env(),
         )
@@ -234,10 +234,11 @@ async fn off_thread<T: Send + 'static>(
         .expect("lockout step panicked")
 }
 
-/// Read the signing key, or create it (random, mode 600). If it cannot be
-/// written, a key for this run only is used: sessions end with a restart.
-fn load_key(dir: &Path) -> [u8; 32] {
-    let path = dir.join(KEY_FILE);
+/// Read the signing key `file` in `dir`, or create it (random, mode 600). If
+/// it cannot be written, a key for this run only is used: sessions (and
+/// unlocked share links) end with a restart.
+pub(crate) fn load_key(dir: &Path, file: &str) -> [u8; 32] {
+    let path = dir.join(file);
     if let Ok(text) = std::fs::read_to_string(&path) {
         if let Some(bytes) = unhex(text.trim()) {
             if let Ok(key) = <[u8; 32]>::try_from(bytes.as_slice()) {
@@ -276,7 +277,7 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
@@ -291,7 +292,7 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
 }
 
 /// Value of a cookie from the `Cookie` headers.
-fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -303,7 +304,7 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 /// Whether the visitor came over HTTPS (behind the reverse proxy).
-fn is_https(headers: &HeaderMap) -> bool {
+pub(crate) fn is_https(headers: &HeaderMap) -> bool {
     headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())

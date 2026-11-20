@@ -39,8 +39,8 @@ export const sharesOf = (folder) =>
   shares.list.filter((s) => s.folder === folder && !isExpired(s)).sort((a, b) => b.created_at.localeCompare(a.created_at));
 
 /** `validity`: from validityBody(), `{ days }` or `{ until }`. */
-export async function createShare(folder, title, validity, download = false, photos = false) {
-  const s = await call(API.shares, 'POST', { folder, title, ...validity, download, photos });
+export async function createShare(folder, title, validity, download = false, photos = false, password = '', metadata = true) {
+  const s = await call(API.shares, 'POST', { folder, title, ...validity, download, photos, metadata, ...(password ? { password } : {}) });
   shares.list = [...shares.list, s];
   return s;
 }
@@ -67,6 +67,14 @@ export async function setShareDownload(token, change) {
 
 /** Switch "Aktiv" (design decision 48): off keeps the address, the page says "Link nicht aktiv". */
 export const setShareActive = (token, active) => setShareDownload(token, { active });
+
+/** Password limits (as MIN_PASSWORD/MAX_PASSWORD in src/web/shares.rs, design decision 49). */
+export const PASSWORD_MIN = 4;
+export const PASSWORD_MAX = 200;
+export const passwordOk = (p) => [...p].length >= PASSWORD_MIN && [...p].length <= PASSWORD_MAX;
+
+/** Set (text) or remove (`null`) the password of a link; it is stored only as a hash. */
+export const setSharePassword = (token, password) => setShareDownload(token, { password });
 
 /** "nicht aktiv · " before the validity of a switched-off link, else ''. */
 export const offPrefix = (s, t) => (s.active === false ? t('share.offPrefix') : '');

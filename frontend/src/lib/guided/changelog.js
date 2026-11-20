@@ -11,6 +11,22 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.24',
+    released: false,
+    changes: [
+      { type: 'CHG', de: `Geteilte Links, die nichts zeigen dürfen, haben eine einheitliche Hinweisseite wie alle Dienste: Karte mit Wortmarke, «Face-Timelapse», Titel, Satz und Hilfesatz, darunter der Satz zum Dienst und ein Link zur anderen Sprache. Alle Fälle gibt es deutsch und englisch (erster Eintrag der Browsersprache, der Deutsch oder Englisch ist, sonst Deutsch): ungültig oder gelöscht 404, abgelaufen 410, nicht aktiv 403, noch nicht gültig 403 mit Datum, Passwort, Basisadresse ohne Code 404. Video, Vorschaubild und ZIP geben nur den Status ohne Seite. Die Seiten enthalten nie den Code des Links; mit Statistik melden sie sich ohne Code und Referrer, mit dem Ereignis «Hinweis» und dem Grund. Bei «Zu viele Versuche» zählt der Knopf die Wartezeit herunter.`, en: `Shared links that may show nothing have one hint page like all services: a card with word mark, "Face-Timelapse", title, sentence and help sentence, below it the sentence about the service and a link to the other language. All cases come in German and English (the first browser language that is German or English, else German): invalid or deleted 404, expired 410, not active 403, not valid yet 403 with the date, password, base address without a code 404. Video, preview image and ZIP give only the status, without a page. The pages never contain the link's code; with statistics they report without code and referrer, with the event "Hinweis" and the reason. With "Too many attempts" the button counts the wait down.` },
+      { type: 'CHG', de: `Neben dem Schalter «Metadaten anzeigen» steht, dass eingeblendetes Datum und Titelkarten Teil des Videos sind; sie bleiben auch bei ausgeschalteten Metadaten.`, en: `Next to the switch "Show metadata" a note says that the burned-in date and title cards are part of the video; they stay even with metadata off.` },
+    ],
+  },
+  {
+    version: '1.0.23',
+    released: false,
+    changes: [
+      { type: 'NEW', de: `Geteilte Links können ein Passwort haben: Schalter «Passwort geschützt» beim neuen Link, im Teilen-Panel und in «Geteilte Zeitraffer» (mindestens 4 Zeichen, ändern und entfernen jederzeit). Wer den Link öffnet, gibt zuerst das Passwort ein; danach gilt es 30 Tage für Seite, Video, Poster und Fotos. Ohne Passwort gibt es keinen Inhalt, keine Vorschau und keine Zählung. Nach 5 falschen Versuchen ist die Eingabe 5 Minuten gesperrt. Gespeichert wird nur ein Hash, nie das Passwort. Smart Albums sieht, ob ein Link geschützt ist, und kann das Passwort setzen oder entfernen.`, en: `Shared links can have a password: switch "Password protected" for a new link, in the share panel and in "Shared timelapses" (at least 4 characters, change and remove any time). Whoever opens the link enters the password first; it then holds for 30 days for page, video, poster and photos. Without the password there is no content, no preview and no count. After 5 wrong tries, entry is locked for 5 minutes. Only a hash is stored, never the password. Smart Albums sees whether a link is protected and can set or remove the password.` },
+      { type: 'NEW', de: `Jeder geteilte Link hat einen Schalter «Metadaten anzeigen» (neuer Link, Teilen-Panel und «Geteilte Zeitraffer», dort auch «Herunterladen erlauben»). Aus: Seitentitel und Dateinamen ohne Personennamen (ein eigener Titel bleibt), die Fotos im ZIP heissen Foto-001.jpg usw. statt Aufnahmedatum und Immich-ID und sind ohne EXIF/GPS, das Vorschaubild ohne Metadaten. Ein ins Video eingebranntes Datum und Text auf den Titelkarten bleiben. Bestehende Links zeigen die Metadaten weiter. Smart Albums sieht und ändert den Schalter (metadata).`, en: `Every shared link has a switch "Show metadata" (new link, share panel and "Shared timelapses", there also "Allow download"). Off: page title and file names without the person's name (an own title stays), the photos in the ZIP are named Foto-001.jpg etc. instead of date and Immich ID and have no EXIF/GPS, the preview image has no metadata. A date burned into the video and text on the title cards stay. Existing links keep showing the metadata. Smart Albums sees and changes the switch (metadata).` },
+    ],
+  },
+  {
     version: '1.0.22',
     released: false,
     changes: [

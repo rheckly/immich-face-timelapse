@@ -72,21 +72,52 @@ pub async fn get_analytics() -> Json<Option<Umami>> {
 
 /// Script tag for a public share page (website `UMAMI_LINKS_ID`, empty
 /// without it). The share link holds a secret token, so the page is reported
-/// as `<prefix>/` instead of its real address; the fixed tag [`LINKS_TAG`]
-/// keeps the services sharing the links website apart.
+/// as `<prefix>/` instead of its real address and without referrer; the
+/// fixed tag [`LINKS_TAG`] keeps the services sharing the links website apart.
 pub fn share_tag(prefix: &str) -> String {
     match umami_links() {
-        Some(u) => tag(&u, prefix),
+        Some(u) => tag(&u, prefix, None),
         None => String::new(),
     }
 }
 
-fn tag(u: &Umami, prefix: &str) -> String {
+/// The same for a hint page of a link (design decision 52), with the event
+/// `Hinweis` and its `grund` (`ungueltig`, `abgelaufen`, `nicht-aktiv`,
+/// `noch-nicht`, `passwort` or `basis`).
+pub fn hint_tag(prefix: &str, reason: &str) -> String {
+    match umami_links() {
+        Some(u) => tag(&u, prefix, Some(reason)),
+        None => String::new(),
+    }
+}
+
+fn tag(u: &Umami, prefix: &str, reason: Option<&str>) -> String {
     let tag = LINKS_TAG;
+    // Only plain names go into the script (prefix and reason are ours)
+    let safe = |v: &str| {
+        v.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+            .collect::<String>()
+    };
+    let prefix = safe(prefix);
+    // Only the function form of umami.track: it replaces the url (which holds
+    // the secret code) and the referrer. The form track('name', data) would
+    // send the real address of the page.
+    let event = reason
+        .map(|r| {
+            format!(
+                " umami.track(function (p) {{ return Object.assign({{}}, p, \
+                 {{ url: '{prefix}/', referrer: '', name: 'Hinweis', \
+                 data: {{ grund: '{}' }} }}); }});",
+                safe(r)
+            )
+        })
+        .unwrap_or_default();
     format!(
         "<script defer src=\"{}\" data-website-id=\"{}\" data-tag=\"{tag}\" \
          data-auto-track=\"false\" \
-         onload=\"umami.track(function (p) {{ p.url = '{prefix}/'; return p; }})\"></script>\n",
+         onload=\"umami.track(function (p) {{ p.url = '{prefix}/'; p.referrer = ''; \
+         return p; }});{event}\"></script>\n",
         u.script, u.website_id
     )
 }
@@ -127,10 +158,38 @@ mod tests {
     #[test]
     fn share_tag_hides_token() {
         let u = from_values(Some("https://umami.example.com"), Some("abc")).unwrap();
-        let t = tag(&u, "/face-timelapses");
+        let t = tag(&u, "/face-timelapses", None);
         assert!(t.contains("data-auto-track=\"false\""));
         assert!(t.contains("p.url = '/face-timelapses/'"));
+        assert!(t.contains("p.referrer = ''"));
+        assert!(!t.contains("Hinweis"));
         assert!(t.contains("data-website-id=\"abc\""));
         assert!(t.contains("data-tag=\"face-timelapse\""));
+    }
+
+    #[test]
+    fn hint_tag_reports_the_reason() {
+        let u = from_values(Some("https://umami.example.com"), Some("abc")).unwrap();
+        let t = tag(&u, "/face-timelapses", Some("noch-nicht"));
+        assert!(t.contains("p.url = '/face-timelapses/'; p.referrer = ''"));
+        assert!(t.contains(
+            "umami.track(function (p) { return Object.assign({}, p, { url: '/face-timelapses/', \
+             referrer: '', name: 'Hinweis', data: { grund: 'noch-nicht' } }); });"
+        ));
+        // Every call is the function form and sets url and referrer itself:
+        // track('name', ..) would send the real address, code included
+        for t in [&t, &tag(&u, "/face-timelapses", None)] {
+            let calls = t.matches("umami.track(").count();
+            assert!(calls > 0);
+            assert_eq!(calls, t.matches("umami.track(function (p)").count());
+            let urls = t.matches("p.url = '/face-timelapses/'").count()
+                + t.matches("url: '/face-timelapses/'").count();
+            assert_eq!(urls, calls);
+            assert_eq!(t.matches("referrer").count(), calls);
+        }
+        // No id, no script
+        if std::env::var("UMAMI_LINKS_ID").is_err() {
+            assert_eq!(hint_tag("/face-timelapses", "basis"), "");
+        }
     }
 }

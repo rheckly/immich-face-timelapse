@@ -3,8 +3,9 @@
   // of this video with copy, change validity and revoke.
   import { t } from './i18n.svelte.js';
   import CopyLink from './CopyLink.svelte';
-  import { shares, sharesOf, createShare, updateShare, setShareDownload, setShareActive, offPrefix, revokeShare, setPublicUrl, VALIDITY_DEFAULT, validityBody, TITLE_MAX, formatDate, copyText, todayIso, fromDay, endDay, spanOk, pendingPrefix } from './shares.svelte.js';
+  import { shares, sharesOf, createShare, updateShare, setShareDownload, setShareActive, offPrefix, revokeShare, setPublicUrl, VALIDITY_DEFAULT, validityBody, TITLE_MAX, formatDate, copyText, todayIso, fromDay, endDay, spanOk, pendingPrefix, passwordOk, PASSWORD_MAX } from './shares.svelte.js';
   import ValiditySelect from './ValiditySelect.svelte';
+  import PasswordSwitch from './PasswordSwitch.svelte';
 
   let { folderName, defaultTitle = '' } = $props();
 
@@ -15,6 +16,9 @@
   let validFrom = $state(todayIso());
   let download = $state(false);
   let photos = $state(false);
+  let metadata = $state(true);
+  let pwOn = $state(false);
+  let password = $state('');
   let busy = $state(false);
   let error = $state('');
   let copied = $state('');
@@ -24,7 +28,7 @@
   const changeOf = (s) => change[s.token] ?? { from: fromDay(s), choice: VALIDITY_DEFAULT, date: '' };
   const setChange = (s, key, v) => (change[s.token] = { ...changeOf(s), [key]: v });
   // Start and end of the new link fit together
-  let newOk = $derived(spanOk(validFrom, endDay(validity, validDate)));
+  let newOk = $derived(spanOk(validFrom, endDay(validity, validDate)) && (!pwOn || passwordOk(password)));
   const linkOk = (s) => spanOk(changeOf(s).from, endDay(changeOf(s).choice, changeOf(s).date));
 
   $effect(() => {
@@ -47,7 +51,9 @@
     busy = false;
   }
   const create = () => run(async () => {
-    const s = await createShare(folderName, title, { ...validityBody(validity, validDate), valid_from: validFrom || null }, download, photos);
+    const s = await createShare(folderName, title, { ...validityBody(validity, validDate), valid_from: validFrom || null }, download, photos, pwOn ? password : '', metadata);
+    pwOn = false;
+    password = '';
     if (s.url) copy(s);
   });
   const extend = (s) => {
@@ -96,7 +102,7 @@
     <ValiditySelect id="g-share-days" label={t('share.validity')} bind:choice={validity} bind:date={validDate} />
   </span>
 </div>
-{#if !newOk}<p class="err small">{t('valid.beforeStart')}</p>{/if}
+{#if !spanOk(validFrom, endDay(validity, validDate))}<p class="err small">{t('valid.beforeStart')}</p>{/if}
 <label class="swRow">
   <span>{t('share.download')}</span>
   <input type="checkbox" class="sw" role="switch" bind:checked={download} />
@@ -107,6 +113,19 @@
   <input type="checkbox" class="sw" role="switch" bind:checked={photos} />
 </label>
 <p class="muted small">{t('share.photosHint')}</p>
+<label class="swRow">
+  <span>{t('share.metadata')}</span>
+  <input type="checkbox" class="sw" role="switch" bind:checked={metadata} />
+</label>
+<p class="muted small">{t('share.metadataHint')}</p>
+<label class="swRow">
+  <span>{t('share.password')}</span>
+  <input type="checkbox" class="sw" role="switch" bind:checked={pwOn} />
+</label>
+{#if pwOn}
+  <input type="password" class="pwNew" autocomplete="new-password" maxlength={PASSWORD_MAX} placeholder={t('share.passwordPlaceholder')} aria-label={t('share.passwordPlaceholder')} bind:value={password} />
+{/if}
+<p class="muted small">{t('share.passwordHint')}</p>
 <div class="btnRow mt">
   <button type="button" class="btn primary" disabled={busy || !validityBody(validity, validDate) || !newOk} onclick={create}>{t('share.create')}</button>
 </div>
@@ -137,6 +156,7 @@
         <input type="checkbox" class="sw" role="switch" checked={s.active !== false} disabled={busy} onchange={(e) => toggleActive(s, e.currentTarget.checked)} />
       </label>
       {#if s.active === false}<p class="muted small">{t('share.offHint')}</p>{/if}
+      <PasswordSwitch share={s} disabled={busy} {run} />
       <label class="swRow">
         <span>{t('share.download')}</span>
         <input type="checkbox" class="sw" role="switch" checked={!!s.download} disabled={busy} onchange={(e) => toggleDownload(s, { download: e.currentTarget.checked })} />
@@ -145,6 +165,11 @@
         <span>{t('share.photos')}</span>
         <input type="checkbox" class="sw" role="switch" checked={!!s.photos} disabled={busy} onchange={(e) => toggleDownload(s, { photos: e.currentTarget.checked })} />
       </label>
+      <label class="swRow">
+        <span>{t('share.metadata')}</span>
+        <input type="checkbox" class="sw" role="switch" checked={s.metadata !== false} disabled={busy} onchange={(e) => toggleDownload(s, { metadata: e.currentTarget.checked })} />
+      </label>
+      <p class="muted small">{t('share.metadataBurned')}</p>
       <div class="row">
         <input type="date" min={todayIso()} aria-label={t('valid.from')} title={t('valid.from')} value={changeOf(s).from} onchange={(e) => setChange(s, 'from', e.currentTarget.value)} />
         <ValiditySelect label={t('share.validity')} bind:choice={() => changeOf(s).choice, (v) => setChange(s, 'choice', v)} bind:date={() => changeOf(s).date, (v) => setChange(s, 'date', v)} />
@@ -213,5 +238,14 @@
   }
   .err {
     color: var(--err);
+  }
+  .pwNew {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
   }
 </style>

@@ -5,9 +5,10 @@
   // facts as muted lines and small action buttons, the counting rule below.
   import { t, locale } from './i18n.svelte.js';
   import { formatFolderVersion } from '../utils.js';
-  import { shares, loadShares, updateShare, setShareTitle, revokeShare, setShareActive, offPrefix, deleteExpiredShares, TITLE_MAX, formatDate, todayIso, fromDay, linkEndDay, spanOk, pendingPrefix } from './shares.svelte.js';
+  import { shares, loadShares, updateShare, setShareTitle, revokeShare, setShareActive, setShareDownload, offPrefix, deleteExpiredShares, TITLE_MAX, formatDate, todayIso, fromDay, linkEndDay, spanOk, pendingPrefix } from './shares.svelte.js';
   import ValiditySelect from './ValiditySelect.svelte';
   import CopyLink from './CopyLink.svelte';
+  import PasswordSwitch from './PasswordSwitch.svelte';
 
   // folders: the output folders (for the timelapse's name); onopen(folder): open it in the history
   let { folders = [], onopen } = $props();
@@ -157,6 +158,12 @@
             {#if !gone}<label class="swRow shareOn"
                 ><span>{t('share.on')}</span><input type="checkbox" class="sw" role="switch" checked={s.active !== false} disabled={busy} onchange={(e) => run(() => setShareActive(s.token, e.currentTarget.checked))} /></label
               >{/if}
+            {#if !gone}<label class="swRow shareOn"
+                ><span>{t('share.download')}</span><input type="checkbox" class="sw" role="switch" checked={!!s.download} disabled={busy} onchange={(e) => run(() => setShareDownload(s.token, { download: e.currentTarget.checked }))} /></label
+              ><label class="swRow shareOn" title={t('share.metadataBurned')}
+                ><span>{t('share.metadata')}</span><input type="checkbox" class="sw" role="switch" checked={s.metadata !== false} disabled={busy} onchange={(e) => run(() => setShareDownload(s.token, { metadata: e.currentTarget.checked }))} /></label
+              >{/if}
+            {#if !gone}<PasswordSwitch share={s} disabled={busy} {run} compact />{/if}
             <button type="button" disabled={busy || !!editing} onclick={() => startEdit(s)}>{t('shares.editTitle')}</button>
             <button type="button" disabled={busy} onclick={() => remove(s)}>{t('common.delete')}</button>
           </div>
