@@ -42,6 +42,16 @@
 .guided p { margin: 0; }
 .guided label, .guided .lbl { display: block; margin: 8px 0 3px; font-size: 13px; color: var(--muted); }
 .guided label.check { display: flex; gap: 7px; align-items: center; color: var(--text); font-size: 14px; }
+/* Switch as in Smart Albums (design decision 45) */
+.guided .swRow { display: flex; align-items: center; gap: 12px; font-weight: 400; color: var(--text); font-size: 14px; cursor: pointer; margin: 6px 0; }
+.guided .swRow > span { flex: 1; }
+.guided .swRow.shareOn { margin: 0; gap: 8px; }
+.guided input.sw { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 40px; height: 24px; margin: 0; padding: 0; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--muted) 45%, var(--card)); cursor: pointer; transition: background 0.15s; }
+.guided input.sw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); transition: transform 0.15s; }
+.guided input.sw:checked { background: var(--accent); }
+.guided input.sw:checked::after { transform: translateX(16px); }
+.guided input.sw:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.guided input.sw:disabled { opacity: 0.75; cursor: default; }
 .guided input, .guided select, .guided button { font: inherit; color: inherit; }
 .guided input[type='number'], .guided input[type='text'], .guided input[type='date'], .guided input[type='search'], .guided select {
   width: 100%;

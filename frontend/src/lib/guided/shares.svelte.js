@@ -65,6 +65,12 @@ export async function setShareDownload(token, change) {
   shares.list = shares.list.map((x) => (x.token === token ? s : x));
 }
 
+/** Switch "Aktiv" (design decision 48): off keeps the address, the page says "Link nicht aktiv". */
+export const setShareActive = (token, active) => setShareDownload(token, { active });
+
+/** "nicht aktiv · " before the validity of a switched-off link, else ''. */
+export const offPrefix = (s, t) => (s.active === false ? t('share.offPrefix') : '');
+
 export async function revokeShare(token) {
   await call(`${API.shares}/${token}`, 'DELETE');
   shares.list = shares.list.filter((x) => x.token !== token);

@@ -11,6 +11,14 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.22',
+    released: false,
+    changes: [
+      { type: 'NEW', de: `Smart Albums kann Links von Face-Timelapse direkt ändern: Gültigkeit (bis, ab wann), Herunterladen und Ein- und Ausschalten. Die Linkliste für Smart Albums meldet dazu pro Link, was sich ändern lässt (actions), ob er aktiv ist (seit wann aus) und ob Herunterladen erlaubt ist. Die Adresse des Links bleibt dabei immer gleich.`, en: `Smart Albums can change Face-Timelapse links directly: validity (until, from when), download and switching on and off. For this, the link list for Smart Albums says per link what can be changed (actions), whether it is active (since when it is off) and whether download is allowed. The address of the link always stays the same.` },
+      { type: 'NEW', de: `Jeder geteilte Link hat einen Schalter «Aktiv». Ausgeschaltet bleibt die Adresse gleich, wer sie öffnet, sieht nur «Link nicht aktiv»: kein Video, keine Fotos, keine Vorschau, und der Aufruf wird nicht gezählt. Wieder eingeschaltet geht derselbe Link wieder. «Herunterladen erlauben» und die Fotos sind jetzt ebenfalls Schalter wie in Smart Albums.`, en: `Every shared link has a switch "Active". Switched off, the address stays the same; whoever opens it only sees "Link not active": no video, no photos, no preview, and the visit is not counted. Switched on again, the same link works again. "Allow download" and the photos are now switches too, as in Smart Albums.` },
+    ],
+  },
+  {
     version: '1.0.21',
     released: false,
     changes: [

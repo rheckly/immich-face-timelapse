@@ -3,7 +3,7 @@
   // of this video with copy, change validity and revoke.
   import { t } from './i18n.svelte.js';
   import CopyLink from './CopyLink.svelte';
-  import { shares, sharesOf, createShare, updateShare, setShareDownload, revokeShare, setPublicUrl, VALIDITY_DEFAULT, validityBody, TITLE_MAX, formatDate, copyText, todayIso, fromDay, endDay, spanOk, pendingPrefix } from './shares.svelte.js';
+  import { shares, sharesOf, createShare, updateShare, setShareDownload, setShareActive, offPrefix, revokeShare, setPublicUrl, VALIDITY_DEFAULT, validityBody, TITLE_MAX, formatDate, copyText, todayIso, fromDay, endDay, spanOk, pendingPrefix } from './shares.svelte.js';
   import ValiditySelect from './ValiditySelect.svelte';
 
   let { folderName, defaultTitle = '' } = $props();
@@ -34,7 +34,7 @@
     urlText = shares.public_url;
   });
 
-  const untilText = (s) => pendingPrefix(s, t) + (s.expires_at ? t('share.until', { date: formatDate(s.expires_at) }) : t('share.noExpiry'));
+  const untilText = (s) => offPrefix(s, t) + pendingPrefix(s, t) + (s.expires_at ? t('share.until', { date: formatDate(s.expires_at) }) : t('share.noExpiry'));
 
   async function run(fn) {
     busy = true;
@@ -55,6 +55,7 @@
     return run(() => updateShare(s.token, s.title, { ...validityBody(c.choice, c.date), valid_from: c.from || null }));
   };
   const toggleDownload = (s, change) => run(() => setShareDownload(s.token, change));
+  const toggleActive = (s, on) => run(() => setShareActive(s.token, on));
   const revoke = (s) => {
     if (confirm(t('share.revokeConfirm'))) run(() => revokeShare(s.token));
   };
@@ -96,12 +97,14 @@
   </span>
 </div>
 {#if !newOk}<p class="err small">{t('valid.beforeStart')}</p>{/if}
-<label class="check">
-  <input type="checkbox" bind:checked={download} /> {t('share.download')}
+<label class="swRow">
+  <span>{t('share.download')}</span>
+  <input type="checkbox" class="sw" role="switch" bind:checked={download} />
 </label>
 <p class="muted small">{t('share.downloadHint')}</p>
-<label class="check">
-  <input type="checkbox" bind:checked={photos} /> {t('share.photos')}
+<label class="swRow">
+  <span>{t('share.photos')}</span>
+  <input type="checkbox" class="sw" role="switch" bind:checked={photos} />
 </label>
 <p class="muted small">{t('share.photosHint')}</p>
 <div class="btnRow mt">
@@ -129,13 +132,18 @@
       {:else}
         <p class="muted small">{t('share.noUrlLink')}</p>
       {/if}
-      <label class="check">
-        <input type="checkbox" checked={!!s.download} disabled={busy} onchange={(e) => toggleDownload(s, { download: e.currentTarget.checked })} />
-        {t('share.download')}
+      <label class="swRow">
+        <span>{t('share.on')}</span>
+        <input type="checkbox" class="sw" role="switch" checked={s.active !== false} disabled={busy} onchange={(e) => toggleActive(s, e.currentTarget.checked)} />
       </label>
-      <label class="check">
-        <input type="checkbox" checked={!!s.photos} disabled={busy} onchange={(e) => toggleDownload(s, { photos: e.currentTarget.checked })} />
-        {t('share.photos')}
+      {#if s.active === false}<p class="muted small">{t('share.offHint')}</p>{/if}
+      <label class="swRow">
+        <span>{t('share.download')}</span>
+        <input type="checkbox" class="sw" role="switch" checked={!!s.download} disabled={busy} onchange={(e) => toggleDownload(s, { download: e.currentTarget.checked })} />
+      </label>
+      <label class="swRow">
+        <span>{t('share.photos')}</span>
+        <input type="checkbox" class="sw" role="switch" checked={!!s.photos} disabled={busy} onchange={(e) => toggleDownload(s, { photos: e.currentTarget.checked })} />
       </label>
       <div class="row">
         <input type="date" min={todayIso()} aria-label={t('valid.from')} title={t('valid.from')} value={changeOf(s).from} onchange={(e) => setChange(s, 'from', e.currentTarget.value)} />

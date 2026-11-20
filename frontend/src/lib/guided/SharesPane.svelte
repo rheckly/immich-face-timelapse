@@ -5,7 +5,7 @@
   // facts as muted lines and small action buttons, the counting rule below.
   import { t, locale } from './i18n.svelte.js';
   import { formatFolderVersion } from '../utils.js';
-  import { shares, loadShares, updateShare, setShareTitle, revokeShare, deleteExpiredShares, TITLE_MAX, formatDate, todayIso, fromDay, linkEndDay, spanOk, pendingPrefix } from './shares.svelte.js';
+  import { shares, loadShares, updateShare, setShareTitle, revokeShare, setShareActive, offPrefix, deleteExpiredShares, TITLE_MAX, formatDate, todayIso, fromDay, linkEndDay, spanOk, pendingPrefix } from './shares.svelte.js';
   import ValiditySelect from './ValiditySelect.svelte';
   import CopyLink from './CopyLink.svelte';
 
@@ -57,7 +57,8 @@
   }
   const videoUrl = (name) => `/output/${encodeURIComponent(name)}/${encodeURIComponent(name)}.mp4#t=1`;
   const dateTime = (iso) => `${formatDate(iso)}, ${new Date(iso).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })}`;
-  function validity(s) {
+  const validity = (s) => offPrefix(s, t) + validityOnly(s);
+  function validityOnly(s) {
     if (!s.expires_at) return pendingPrefix(s, t) + t('shares.unlimited');
     const date = formatDate(s.expires_at);
     if (expired(s)) return t('shares.expiredOn', { date });
@@ -153,6 +154,9 @@
             >
             {#if !gone}<input type="date" class="fromDay" min={todayIso()} value={fromDay(s)} disabled={busy} aria-label={t('valid.from')} title={t('valid.from')} onchange={(e) => changeFrom(s, e)} />{/if}
             <ValiditySelect label={t('shares.changeValidity')} placeholder={t('shares.changeValidity')} disabled={busy} onpick={(body) => changeValidity(s, body)} />
+            {#if !gone}<label class="swRow shareOn"
+                ><span>{t('share.on')}</span><input type="checkbox" class="sw" role="switch" checked={s.active !== false} disabled={busy} onchange={(e) => run(() => setShareActive(s.token, e.currentTarget.checked))} /></label
+              >{/if}
             <button type="button" disabled={busy || !!editing} onclick={() => startEdit(s)}>{t('shares.editTitle')}</button>
             <button type="button" disabled={busy} onclick={() => remove(s)}>{t('common.delete')}</button>
           </div>

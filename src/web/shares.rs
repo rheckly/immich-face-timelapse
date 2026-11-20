@@ -19,8 +19,12 @@
 //!
 //! Smart Albums reads all links via `GET /api/internal/shares` on the main
 //! port (never the share port), protected by the stack variable
-//! `SHARES_API_KEY` (see [`internal_shares`]), and may revoke one with
-//! `DELETE /api/internal/shares/<id>` (see [`internal_revoke`]).
+//! `SHARES_API_KEY` (see [`internal_shares`]), may revoke one with
+//! `DELETE /api/internal/shares/<id>` (see [`internal_revoke`]) and change
+//! validity, download and the switch "Aktiv" with
+//! `PATCH /api/internal/shares/<id>` (see [`internal_change`], design
+//! decision 48). A link switched off keeps its address; its page says "Link
+//! nicht aktiv" (403) without any content and does not count a view.
 //!
 //! Views: each share counts how often its page was opened (`views`,
 //! `last_viewed_at`). Only the HTML page counts (no video, poster or range
@@ -111,6 +115,17 @@ pub struct Share {
     /// 1.0.16 have no day.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub view_days: BTreeMap<NaiveDate, u64>,
+    /// `false` = switched off (design decision 48): the address stays, the
+    /// page says "Link nicht aktiv". Links before 1.0.22 are active.
+    #[serde(default = "active_default")]
+    pub active: bool,
+    /// When the link was switched off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_since: Option<DateTime<Utc>>,
+}
+
+fn active_default() -> bool {
+    true
 }
 
 /// Days of views kept per share (Smart Albums keeps a year).
@@ -150,6 +165,16 @@ impl Share {
     /// Not valid yet: the start day has not come.
     fn is_pending(&self, now: DateTime<Utc>) -> bool {
         self.valid_from.is_some_and(|f| now < f)
+    }
+
+    /// Switches the link on or off; `off_since` keeps the first switch-off.
+    fn set_active(&mut self, on: bool, now: DateTime<Utc>) {
+        if on {
+            self.off_since = None;
+        } else if self.active {
+            self.off_since = Some(now);
+        }
+        self.active = on;
     }
 }
 
@@ -496,7 +521,10 @@ pub fn api_routes() -> Router<AppState> {
             patch(update_share).delete(delete_share),
         )
         .route("/api/internal/shares", get(internal_shares))
-        .route("/api/internal/shares/{id}", delete(internal_revoke))
+        .route(
+            "/api/internal/shares/{id}",
+            delete(internal_revoke).patch(internal_change),
+        )
 }
 
 /// Stack variable with the key of the link list for Smart Albums.
@@ -574,7 +602,20 @@ struct ListedShare {
     open: String,
     /// Smart Albums may revoke it (`DELETE /api/internal/shares/<id>`).
     revocable: bool,
+    /// What Smart Albums may change (design decision 48).
+    actions: &'static [&'static str],
+    /// `false` = switched off, the address stays (design decision 48).
+    active: bool,
+    /// When it was switched off, `null` while active.
+    #[serde(rename = "offSince")]
+    off_since: Option<DateTime<Utc>>,
+    /// The share page offers the video for download.
+    download: bool,
 }
+
+/// What Smart Albums may change on a link (design decision 48). No
+/// `password`: links have none.
+const ACTIONS: &[&str] = &["expiry", "validFrom", "download", "off", "delete"];
 
 /// Name of the timelapse: person (or folder name) and the version stamp.
 fn item_name(person: Option<&str>, folder: &str) -> String {
@@ -612,7 +653,37 @@ fn listed(share: &Share, person: Option<String>, public_url: &str, app_url: &str
         view_days: view_days(&share.view_days, local_today()),
         open: format!("{app_url}/?open={}", urlencoding::encode(&share.folder)),
         revocable: true,
+        actions: ACTIONS,
+        active: share.active,
+        off_since: share.off_since,
+        download: share.download,
     }
+}
+
+/// The list entry of `s`, `None` when its video is gone (the link no longer
+/// works).
+async fn listed_entry(
+    output_dir: &std::path::Path,
+    s: &Share,
+    public_url: &str,
+    app_url: &str,
+) -> Option<ListedShare> {
+    if validate_path_component(&s.folder, "folder name").is_err()
+        || tokio::fs::metadata(video_path(output_dir, &s.folder))
+            .await
+            .is_err()
+    {
+        return None;
+    }
+    let person = crate::run_info::read(&output_dir.join(&s.folder))
+        .await
+        .as_ref()
+        .and_then(|r| r.get("person_name"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string);
+    Some(listed(s, person, public_url, app_url))
 }
 
 /// `GET /api/internal/shares`: all links (expired ones too, newest first)
@@ -633,23 +704,9 @@ async fn internal_shares(State(state): State<AppState>, headers: HeaderMap) -> R
     let public_url = effective_url(&store.public_url, &env_public_url());
     let mut list = Vec::with_capacity(store.shares.len());
     for s in &store.shares {
-        let folder = output_dir.join(&s.folder);
-        if validate_path_component(&s.folder, "folder name").is_err()
-            || tokio::fs::metadata(video_path(&output_dir, &s.folder))
-                .await
-                .is_err()
-        {
-            continue; // video gone: the link no longer works
+        if let Some(entry) = listed_entry(&output_dir, s, &public_url, &app_url).await {
+            list.push(entry);
         }
-        let person = crate::run_info::read(&folder)
-            .await
-            .as_ref()
-            .and_then(|r| r.get("person_name"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .map(str::to_string);
-        list.push(listed(s, person, &public_url, &app_url));
     }
     list.sort_by_key(|s| std::cmp::Reverse(s.created));
     Json(serde_json::json!({
@@ -678,6 +735,166 @@ async fn internal_revoke(Path(id): Path<String>, headers: HeaderMap) -> Response
     }
     tracing::info!("Share revoked by Smart Albums");
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// A refused change from Smart Albums: `400` with `error` and `field`.
+#[derive(Debug, PartialEq)]
+struct FieldError {
+    field: Option<&'static str>,
+    error: String,
+}
+
+impl FieldError {
+    fn new(field: Option<&'static str>, error: impl Into<String>) -> Self {
+        Self {
+            field,
+            error: error.into(),
+        }
+    }
+}
+
+impl IntoResponse for FieldError {
+    fn into_response(self) -> Response {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": self.error, "field": self.field })),
+        )
+            .into_response()
+    }
+}
+
+/// A change from Smart Albums; `None` = keep, `Some(None)` = remove.
+#[derive(Debug, Default, PartialEq)]
+struct Change {
+    expires: Option<Option<DateTime<Utc>>>,
+    valid_from: Option<Option<DateTime<Utc>>>,
+    download: Option<bool>,
+    active: Option<bool>,
+}
+
+/// An ISO 8601 time or `null`.
+fn time_or_null(
+    value: &serde_json::Value,
+    field: &'static str,
+) -> Result<Option<DateTime<Utc>>, FieldError> {
+    match value {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(s) => DateTime::parse_from_rfc3339(s.trim())
+            .map(|t| Some(t.with_timezone(&Utc)))
+            .map_err(|_| FieldError::new(Some(field), format!("{field} is not an ISO 8601 time"))),
+        _ => Err(FieldError::new(
+            Some(field),
+            format!("{field} must be an ISO 8601 time or null"),
+        )),
+    }
+}
+
+/// Reads the body of `PATCH /api/internal/shares/<id>`. Every field must be
+/// one Face-Timelapse can change (see [`ACTIONS`]); otherwise nothing changes.
+fn parse_change(body: &[u8]) -> Result<Change, FieldError> {
+    let data: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| FieldError::new(None, "body is not JSON"))?;
+    let obj = data
+        .as_object()
+        .ok_or_else(|| FieldError::new(None, "body must be a JSON object"))?;
+    if obj.is_empty() {
+        return Err(FieldError::new(None, "nothing to change"));
+    }
+    let mut change = Change::default();
+    for (key, value) in obj {
+        match key.as_str() {
+            "expires" => change.expires = Some(time_or_null(value, "expires")?),
+            "validFrom" => change.valid_from = Some(time_or_null(value, "validFrom")?),
+            "download" => {
+                change.download = Some(value.as_bool().ok_or_else(|| {
+                    FieldError::new(Some("download"), "download must be true or false")
+                })?)
+            }
+            "password" => {
+                return Err(FieldError::new(
+                    Some("password"),
+                    "Face-Timelapse links have no password",
+                ))
+            }
+            "active" => {
+                change.active = Some(value.as_bool().ok_or_else(|| {
+                    FieldError::new(Some("active"), "active must be true or false")
+                })?)
+            }
+            _ => return Err(FieldError::new(None, format!("unknown field {key}"))),
+        }
+    }
+    Ok(change)
+}
+
+/// Applies `change` to `share`, or nothing when the link would end before
+/// it starts. The token (and so the address) never changes.
+fn apply_change(share: &mut Share, change: &Change, now: DateTime<Utc>) -> Result<(), FieldError> {
+    let start = change.valid_from.unwrap_or(share.valid_from);
+    let end = change.expires.unwrap_or(share.expires_at);
+    if let (Some(f), Some(e)) = (start, end) {
+        if e <= f {
+            let field = if change.expires.is_some() {
+                "expires"
+            } else {
+                "validFrom"
+            };
+            return Err(FieldError::new(
+                Some(field),
+                "expires must be after validFrom",
+            ));
+        }
+    }
+    share.valid_from = start;
+    share.expires_at = end;
+    if let Some(d) = change.download {
+        share.download = d;
+    }
+    if let Some(on) = change.active {
+        share.set_active(on, now);
+    }
+    Ok(())
+}
+
+/// `PATCH /api/internal/shares/{id}`: Smart Albums changes validity or
+/// download of a link (design decision 48), with the same key as the list.
+/// All or nothing; answers with the changed link as in the list.
+async fn internal_change(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(refused) = key_refusal(&configured_key(), &headers) {
+        return refused;
+    }
+    let change = match parse_change(&body) {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let register = crate::web::family::Register::from_env();
+    let app_url = register.own_url().unwrap_or_else(|| origin(&headers));
+    let output_dir = state.config.read().await.output_dir.clone();
+    let _guard = LOCK.lock().await;
+    let mut store = load().await;
+    let public_url = effective_url(&store.public_url, &env_public_url());
+    let Some(share) = store.shares.iter_mut().find(|s| s.token == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut changed = share.clone();
+    if let Err(e) = apply_change(&mut changed, &change, Utc::now()) {
+        return e.into_response();
+    }
+    // Video gone: the link no longer works and is not in the list either
+    let Some(entry) = listed_entry(&output_dir, &changed, &public_url, &app_url).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    *share = changed;
+    if let Err(e) = save(&store).await {
+        return e.into_response();
+    }
+    tracing::info!("Share changed by Smart Albums");
+    Json(entry).into_response()
 }
 
 /// All shares, expired ones included (marked `expired`, so they can be
@@ -788,6 +1005,8 @@ async fn create_share(
         views: 0,
         last_viewed_at: None,
         view_days: BTreeMap::new(),
+        active: true,
+        off_since: None,
     };
     let _guard = LOCK.lock().await;
     let mut store = load().await;
@@ -812,6 +1031,8 @@ pub struct UpdateRequest {
     pub valid_from: Option<Option<NaiveDate>>,
     pub download: Option<bool>,
     pub photos: Option<bool>,
+    /// Switch "Aktiv" (design decision 48); the address stays.
+    pub active: Option<bool>,
 }
 
 /// Tells a field sent as `null` (`Some(None)`) from a missing one (`None`).
@@ -852,6 +1073,9 @@ async fn update_share(
     }
     if let Some(p) = req.photos {
         share.photos = p;
+    }
+    if let Some(on) = req.active {
+        share.set_active(on, now);
     }
     if let Some(title) = req.title {
         share.title = clean_title(&title);
@@ -1055,6 +1279,8 @@ enum Lookup {
     Found(Share, PathBuf),
     /// Valid from this time on (design decision 39).
     NotYet(DateTime<Utc>),
+    /// Switched off (design decision 48).
+    Off,
     Expired,
     Missing,
 }
@@ -1074,6 +1300,9 @@ async fn lookup(state: &AppState, token: &str) -> Lookup {
     let now = Utc::now();
     if share.is_expired(now) {
         return Lookup::Expired;
+    }
+    if !share.active {
+        return Lookup::Off;
     }
     if let Some(from) = share.valid_from.filter(|_| share.is_pending(now)) {
         return Lookup::NotYet(from);
@@ -1111,6 +1340,28 @@ fn not_yet_text(from: DateTime<Utc>, english: bool) -> String {
 }
 
 fn not_available(l: Lookup, root: &str, headers: &HeaderMap) -> Response {
+    if let Lookup::Off = l {
+        // Switched off: hint page without any content of the link
+        let english = visitor_english(headers);
+        let (title, text) = if english {
+            (
+                "Link not active",
+                [
+                    "This link is not active at the moment.",
+                    "Ask the person who sent it to you.",
+                ],
+            )
+        } else {
+            (
+                "Link nicht aktiv",
+                [
+                    "Dieser Link ist im Moment nicht aktiv.",
+                    "Frag die Person, die ihn dir geschickt hat.",
+                ],
+            )
+        };
+        return message_page_in(root, StatusCode::FORBIDDEN, english, title, &text);
+    }
     if let Lookup::NotYet(from) = l {
         // Hint page without any content of the link
         let english = visitor_english(headers);
@@ -1675,6 +1926,8 @@ mod tests {
             views: 0,
             last_viewed_at: None,
             view_days: BTreeMap::new(),
+            active: true,
+            off_since: None,
         };
         assert_eq!(
             download_name(&Share {
@@ -1714,6 +1967,8 @@ mod tests {
             views: 0,
             last_viewed_at: None,
             view_days: BTreeMap::new(),
+            active: true,
+            off_since: None,
         }
     }
 
@@ -2175,6 +2430,28 @@ mod tests {
         assert!(!body.contains("<video"));
     }
 
+    #[tokio::test]
+    async fn switched_off_link_shows_only_the_hint() {
+        let html = not_available(Lookup::Off, "/face-timelapses", &HeaderMap::new());
+        assert_eq!(html.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(html.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains("Link nicht aktiv"));
+        assert!(body.contains("Dieser Link ist im Moment nicht aktiv."));
+        assert!(!body.contains("<video") && !body.contains("og:image"));
+        let mut h = HeaderMap::new();
+        h.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_static("en-GB"));
+        let html = not_available(Lookup::Off, "/face-timelapses", &h);
+        let body = axum::body::to_bytes(html.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert!(String::from_utf8(body.to_vec())
+            .unwrap()
+            .contains("Link not active"));
+    }
+
     #[test]
     fn views_per_day() {
         let day = |s: &str| s.parse::<NaiveDate>().unwrap();
@@ -2285,10 +2562,20 @@ mod tests {
             "preview",
             "open",
             "revocable",
+            "actions",
+            "active",
+            "download",
         ] {
             assert!(json.get(key).is_some(), "{key}");
         }
         assert_eq!(json["revocable"], true);
+        assert_eq!(
+            json["actions"],
+            serde_json::json!(["expiry", "validFrom", "download", "off", "delete"])
+        );
+        assert_eq!(json["active"], true);
+        assert!(json["offSince"].is_null());
+        assert_eq!(json["download"], false);
         assert!(json["expires"].is_null());
         assert!(json["validFrom"].is_null());
         assert_eq!(
@@ -2312,9 +2599,131 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         // Main port without SHARES_API_KEY: revoking does not exist either
-        let main = api_routes().with_state(state);
-        let (status, _) = call(main, "DELETE", "/api/internal/shares/abc").await;
+        let (status, _) = call(
+            public_router(state.clone()),
+            "PATCH",
+            "/api/internal/shares/abc",
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        let main = api_routes().with_state(state);
+        let (status, _) = call(main.clone(), "DELETE", "/api/internal/shares/abc").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(main, "PATCH", "/api/internal/shares/abc").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn smart_albums_change_body() {
+        let t = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        assert_eq!(
+            parse_change(br#"{"expires":"2027-01-31T23:00:00Z","download":true}"#),
+            Ok(Change {
+                expires: Some(Some(t("2027-01-31T23:00:00Z"))),
+                download: Some(true),
+                ..Change::default()
+            })
+        );
+        assert_eq!(
+            parse_change(br#"{"expires":null,"validFrom":null}"#),
+            Ok(Change {
+                expires: Some(None),
+                valid_from: Some(None),
+                ..Change::default()
+            })
+        );
+        assert_eq!(
+            parse_change(br#"{"active":false}"#),
+            Ok(Change {
+                active: Some(false),
+                ..Change::default()
+            })
+        );
+        let field = |body: &[u8]| parse_change(body).unwrap_err().field;
+        assert_eq!(field(br#"{"password":"x"}"#), Some("password"));
+        assert_eq!(field(br#"{"password":null}"#), Some("password"));
+        assert_eq!(field(br#"{"active":"aus"}"#), Some("active"));
+        assert_eq!(field(br#"{"expires":"morgen"}"#), Some("expires"));
+        assert_eq!(field(br#"{"validFrom":5}"#), Some("validFrom"));
+        assert_eq!(field(br#"{"download":"ja"}"#), Some("download"));
+        // One bad field refuses the whole change
+        assert_eq!(
+            field(br#"{"active":false,"password":"x"}"#),
+            Some("password")
+        );
+        assert_eq!(field(b"{}"), None);
+        assert_eq!(field(b""), None);
+        assert_eq!(field(b"[]"), None);
+        assert_eq!(field(br#"{"title":"x"}"#), None);
+    }
+
+    #[test]
+    fn smart_albums_change_is_all_or_nothing() {
+        let t = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let mut s = share("abc", Some(t("2027-01-10T22:59:59Z")));
+        let before = s.clone();
+        let now = Utc::now();
+        // Ends before it starts: nothing changes
+        let bad = Change {
+            valid_from: Some(Some(t("2027-02-01T23:00:00Z"))),
+            download: Some(true),
+            ..Change::default()
+        };
+        assert_eq!(
+            apply_change(&mut s, &bad, now).unwrap_err().field,
+            Some("validFrom")
+        );
+        let bad = Change {
+            expires: Some(Some(t("2027-01-01T00:00:00Z"))),
+            valid_from: Some(Some(t("2027-01-01T00:00:00Z"))),
+            ..Change::default()
+        };
+        assert_eq!(
+            apply_change(&mut s, &bad, now).unwrap_err().field,
+            Some("expires")
+        );
+        assert_eq!(s, before);
+        // Valid change: stored as sent, token stays
+        let good = Change {
+            expires: Some(Some(t("2027-01-31T23:00:00Z"))),
+            valid_from: Some(Some(t("2027-01-01T23:00:00Z"))),
+            download: Some(true),
+            active: Some(false),
+        };
+        apply_change(&mut s, &good, now).unwrap();
+        assert!(!s.active);
+        assert_eq!(s.off_since, Some(now));
+        // Switching off again keeps the first time; on clears it
+        let off = Change {
+            active: Some(false),
+            ..Change::default()
+        };
+        apply_change(&mut s, &off, now + Duration::hours(1)).unwrap();
+        assert_eq!(s.off_since, Some(now));
+        assert_eq!(s.token, "abc");
+        assert_eq!(s.expires_at, Some(t("2027-01-31T23:00:00Z")));
+        assert_eq!(s.valid_from, Some(t("2027-01-01T23:00:00Z")));
+        assert!(s.download);
+        // null = unlimited / valid at once
+        apply_change(
+            &mut s,
+            &Change {
+                expires: Some(None),
+                valid_from: Some(None),
+                download: None,
+                active: Some(true),
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!((s.expires_at, s.valid_from, s.download), (None, None, true));
+        assert!(s.active && s.off_since.is_none());
+        // Old share files without the field are active
+        let old: Share = serde_json::from_value(serde_json::json!({
+            "token": "abc", "folder": "a", "created_at": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        assert!(old.active);
     }
 
     #[test]

@@ -253,15 +253,27 @@ value saved there replaces it, and emptying the field brings the default back.
 **Link list for other apps.** With the variable `SHARES_API_KEY` set, the web interface port (5000, never the share
 port) answers `GET /api/internal/shares` with header `Authorization: Bearer <SHARES_API_KEY>`: all links, newest
 first, expired ones included, as JSON `{source, version, shares: [{id, title, url, item, person, created, validFrom,
-expires, protected, views, viewDays, preview, open, revocable}]}`. Immich Smart Albums uses it for its overview of shared links.
+expires, protected, views, viewDays, preview, open, revocable, actions, active, offSince, download}]}`. Immich Smart Albums uses it for its overview of shared links.
 `source` is the id from the family register (`timelapse`), `open` opens the timelapse in the app (`/?open=<folder>`).
 `validFrom` is the start of validity (ISO 8601, UTC), `null` = valid at once (all links before version 1.0.17).
 `viewDays` lists the views per day, `[{"date": "2026-11-17", "views": 3}]`: the local day in the container's time
 zone (`TZ`), only days with views, newest first, the last 365 days. Views from before version 1.0.16 have no day, so
 the sum can be smaller than `views`, never larger. With the
 same key, `DELETE /api/internal/shares/<id>` revokes a link like **Revoke** in the app: the link is gone, the
-timelapse stays (`204`; `404` when there is no such link, so repeating it does no harm). The key replaces the login
+timelapse stays (`204`; `404` when there is no such link, so repeating it does no harm).
+`actions` says what Smart Albums may change: `["expiry", "validFrom", "download", "off", "delete"]` (links have no
+password); `active` is `false` for a link switched off, `offSince` says since when (`null` while active); `download`
+tells whether the share page offers the video. With the same key, `PATCH /api/internal/shares/<id>` changes a link, e.g. `{"expires": "2027-01-31T23:00:00Z",
+"download": true}`: `expires` and `validFrom` take an ISO 8601 time or `null` (unlimited, valid at once), `download`
+and `active` take `true`/`false`. All or nothing: an invalid or unsupported field (e.g. `password`) or an empty body changes
+nothing and gives `400` with `{"error", "field"}`; so does an end not after the start. `200` answers with the changed
+link as in the list, `404` when there is no such link. The address of the link never changes. The key replaces the login
 for these addresses; a wrong key gives 401, without the variable they give 404.
+
+**Switching a link off.** Each link has a switch **Active** (in the share panel and under **Shared timelapses**).
+Switched off, the address stays the same, but opening it gives `403` with the page "Link not active" (in German
+"Link nicht aktiv", by the visitor's browser language): no video, no photos, no preview and no view counted. Switching
+it on again makes the same address work again.
 
 Each link has a **title** (up to 120 characters), prefilled with the timelapse's name ("Timelapse – <name>") and
 changeable later under **Shared timelapses**. It is the heading of the share page, the browser tab and the link
