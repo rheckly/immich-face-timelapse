@@ -11,6 +11,14 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.25',
+    released: false,
+    changes: [
+      { type: 'FIX', de: `Smart Alben bekommt das Vorschaubild eines Links nur noch, wenn der Link offen ist (aktiv, gültig, «Gültig ab» erreicht, ohne Passwort); sonst bleibt das Bild hinter dem gesperrten Link gesperrt.`, en: `Smart Albums only gets the preview image of a link while the link is open (active, valid, "valid from" reached, no password); otherwise the image stays locked behind the link.` },
+      { type: 'NEW', de: `GET /health ist ohne Login erreichbar und liefert nur «ok» und die laufende Version, damit die anderen Dienste sie im Panel «Andere Dienste» anzeigen können.`, en: `GET /health works without login and returns only "ok" and the running version, so the other services can show it in the panel "Other services".` },
+    ],
+  },
+  {
     version: '1.0.24',
     released: false,
     changes: [

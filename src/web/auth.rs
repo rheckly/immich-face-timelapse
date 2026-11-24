@@ -407,6 +407,7 @@ fn is_public(path: &str) -> bool {
     matches!(
         path,
         "/api/health"
+            | "/health" // ok and version for the other services (decision 53)
             | "/login"
             | "/favicon.svg"
             | "/api/auth/login"
@@ -810,6 +811,7 @@ mod tests {
     fn app(auth: Arc<Auth>) -> Router {
         Router::new()
             .route("/api/health", get(|| async { "OK" }))
+            .route("/health", get(|| async { "ok" }))
             .route("/api/people", get(|| async { "people" }))
             .route("/output/x.mp4", get(|| async { "video" }))
             .merge(routes(auth.clone()))
@@ -858,6 +860,10 @@ mod tests {
         let app = app(Auth::new(Some(login())));
         assert_eq!(
             call(&app, "GET", "/api/health", None, "").await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&app, "GET", "/health", None, "").await.status(),
             StatusCode::OK
         );
         assert_eq!(

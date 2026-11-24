@@ -10,6 +10,17 @@ pub async fn health_check() -> &'static str {
     "OK"
 }
 
+/// Public health for the other services (design decision 53):
+/// `{"ok": true, "version": "x.y.z"}` without login. The version is the one
+/// of Cargo.toml, which is also the newest entry of the changelog (checked by
+/// a test); nothing else is shown.
+pub async fn public_health() -> impl axum::response::IntoResponse {
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") })),
+    )
+}
+
 /// Build information of the running server.
 ///
 /// The values are baked in at compile time. The Docker build passes them as
@@ -74,5 +85,35 @@ pub async fn check_connection(State(state): State<AppState>) -> Json<ConnectionS
             version: None,
             error: Some(e.to_string()),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::response::IntoResponse;
+
+    #[tokio::test]
+    async fn public_health_shows_only_ok_and_version() {
+        let res = public_health().await.into_response();
+        assert_eq!(res.status(), 200);
+        assert_eq!(res.headers()["cache-control"], "no-store");
+        let body = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") })
+        );
+    }
+
+    #[test]
+    fn version_is_the_newest_changelog_entry() {
+        let log = include_str!("../../../frontend/src/lib/guided/changelog.js");
+        let first = log
+            .split("version: '")
+            .nth(1)
+            .and_then(|r| r.split('\'').next())
+            .unwrap();
+        assert_eq!(first, env!("CARGO_PKG_VERSION"));
     }
 }

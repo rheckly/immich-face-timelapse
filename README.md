@@ -255,6 +255,8 @@ port) answers `GET /api/internal/shares` with header `Authorization: Bearer <SHA
 first, expired ones included, as JSON `{source, version, shares: [{id, title, url, item, person, created, validFrom,
 expires, protected, views, viewDays, preview, open, revocable, actions, active, offSince, download}]}`. Immich Smart Albums uses it for its overview of shared links.
 `source` is the id from the family register (`timelapse`), `open` opens the timelapse in the app (`/?open=<folder>`).
+`preview` (the poster) is only set while the link is open: active, not expired, "valid from" reached and without
+password; otherwise it is `null`, because Smart Albums loads it straight in the browser.
 `validFrom` is the start of validity (ISO 8601, UTC), `null` = valid at once (all links before version 1.0.17).
 `viewDays` lists the views per day, `[{"date": "2026-11-17", "views": 3}]`: the local day in the container's time
 zone (`TZ`), only days with views, newest first, the last 365 days. Views from before version 1.0.16 have no day, so
@@ -383,7 +385,8 @@ How it works:
   outside your home network, otherwise the password travels in plain text.
 - Behind a reverse proxy, the address for the lock comes from `X-Real-IP`, else the last `X-Forwarded-For` entry.
   Only from the addresses in `TRUSTED_PROXIES`; without the variable, from any peer in a private network.
-- Not behind the login: the health check (`/api/health`), the login page, and the share links on port 5001.
+- Not behind the login: the health checks (`/api/health`, and `/health` with only `{"ok": true, "version": "x.y.z"}`
+  for the other services), the login page, and the share links on port 5001.
 
 ### Family
 

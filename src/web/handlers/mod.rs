@@ -42,7 +42,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 // Re-export handler functions for use in router
 use albums::{get_album_thumbnail, get_albums};
 use config::{get_config, get_config_defaults, update_config};
-use health::{check_connection, health_check, version_info};
+use health::{check_connection, health_check, public_health, version_info};
 use music::{list_music_tracks, upload_music_track, MAX_UPLOAD_BYTES};
 use output::{
     cleanup_all_output, cleanup_output_folder, compile_folder_video, delete_images_bulk,
@@ -115,6 +115,7 @@ pub fn create_router_with_family(
     Router::new()
         // API routes
         .route("/api/health", get(health_check))
+        .route("/health", get(public_health))
         .route("/api/version", get(version_info))
         .route("/api/connection", get(check_connection))
         .route("/api/people", get(get_people))

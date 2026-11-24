@@ -191,6 +191,13 @@ impl Share {
         self.valid_from.is_some_and(|f| now < f)
     }
 
+    /// Anyone with the address sees the video right now: active, valid and
+    /// without password. Only then Smart Albums gets the poster as preview,
+    /// it loads the image straight in the browser (design decision 56).
+    fn is_open(&self, now: DateTime<Utc>) -> bool {
+        self.active && !self.is_expired(now) && !self.is_pending(now) && self.password.is_none()
+    }
+
     /// Switches the link on or off; `off_since` keeps the first switch-off.
     fn set_active(&mut self, on: bool, now: DateTime<Utc>) {
         if on {
@@ -678,7 +685,10 @@ fn listed(share: &Share, person: Option<String>, public_url: &str, app_url: &str
     ListedShare {
         id: share.token.clone(),
         title,
-        preview: url.as_ref().map(|u| format!("{u}poster.jpg")),
+        preview: url
+            .as_ref()
+            .filter(|_| share.is_open(Utc::now()))
+            .map(|u| format!("{u}poster.jpg")),
         url,
         item: item_name(person.as_deref(), &share.folder),
         person,
@@ -3308,6 +3318,33 @@ mod tests {
         assert_eq!(l.views, Some(3));
         assert!(!l.protected);
         assert_eq!(l.open, "https://ft.example.com/?open=Anna_2024-01-01_1200");
+        // Preview only while the link is open (design decision 56)
+        let base = "https://links.example.com/face-timelapses";
+        let app = "https://ft.example.com";
+        let preview = |s: &Share| listed(s, None, base, app).preview;
+        let mut off = share("off", None);
+        off.active = false;
+        let expired = share("exp", Some(Utc::now() - Duration::hours(1)));
+        let mut pending = share("pen", None);
+        pending.valid_from = Some(Utc::now() + Duration::days(1));
+        let mut locked = share("pw", None);
+        locked.password = Some("hash".into());
+        for (s, why) in [
+            (&off, "off"),
+            (&expired, "expired"),
+            (&pending, "pending"),
+            (&locked, "password"),
+        ] {
+            assert_eq!(preview(s), None, "{why}");
+            // The link itself stays listed
+            assert!(listed(s, None, base, app).url.is_some(), "{why}");
+        }
+        let mut started = share("ok", Some(Utc::now() + Duration::days(1)));
+        started.valid_from = Some(Utc::now() - Duration::hours(1));
+        assert_eq!(
+            preview(&started).as_deref(),
+            Some("https://links.example.com/face-timelapses/ok/poster.jpg")
+        );
         // Own title wins; without public address no link and no preview
         s.title = "Sommer".into();
         let l = listed(&s, None, "", "https://ft.example.com");
