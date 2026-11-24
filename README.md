@@ -18,7 +18,8 @@ that crops, aligns, filters and compiles them into a smooth timelapse video.
 ## Screenshots
 
 The guided view leads step by step from the person to the finished video; every step opens its settings in a
-panel on the right. *(Photos and names are blurred.)*
+panel on the right (a click anywhere on a box with **>** opens or closes its panel, not only on the **>**).
+*(Photos and names are blurred.)*
 
 **Steps and photo sources**: choose a person, then limit the photos to albums, people or shared albums.
 
@@ -186,7 +187,7 @@ e.g. `"5002:5000"`, if the original already uses 5000.
 | `FAMILY_COOKIE_DOMAIN` | no | Parent domain of all services, e.g. `.example.com` |
 | `FAMILY_SSO` | no | `off` turns the family login off while the secret stays set |
 | `FAMILY_STATE_DIR` | no | Shared folder for the login lock and the settings of the family (default `/family-state`), see [Family](#family) |
-| `TRUSTED_PROXIES` | no | Comma list of reverse proxy addresses whose `X-Real-IP` / `X-Forwarded-For` count, e.g. `192.0.2.10`; empty: none. Without it, any peer in a private network counts as proxy |
+| `TRUSTED_PROXIES` | no | Comma list of reverse proxy addresses whose `X-Real-IP` / `X-Forwarded-For` count, e.g. `192.0.2.10`. No default: without it (or empty) no peer counts as proxy, and the lock uses the address of the connection |
 
 All optional features are simply hidden or off when their variables are missing.
 
@@ -384,7 +385,8 @@ How it works:
   `X-Forwarded-Proto: https`, the cookie is also `Secure`. Use HTTPS whenever the interface is reachable from
   outside your home network, otherwise the password travels in plain text.
 - Behind a reverse proxy, the address for the lock comes from `X-Real-IP`, else the last `X-Forwarded-For` entry.
-  Only from the addresses in `TRUSTED_PROXIES`; without the variable, from any peer in a private network.
+  Only from the addresses in `TRUSTED_PROXIES`; without the variable, the headers are ignored and the address of the
+  connection counts. Behind a reverse proxy, set it.
 - Not behind the login: the health checks (`/api/health`, and `/health` with only `{"ok": true, "version": "x.y.z"}`
   for the other services), the login page, and the share links on port 5001.
 

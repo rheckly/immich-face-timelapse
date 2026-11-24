@@ -189,6 +189,15 @@
 .guided .boxBody { margin-top: 8px; }
 .guided .box.closed .boxBody, .guided .box:not(.closed) .boxSum { display: none; }
 .guided .paneBtn, .guided .settingOpen { padding: 1px 9px; font-weight: 600; }
+/* The whole box opens its panel (as Puzzle 0.1.14, click handled in GuidedApp) */
+.guided section.box:has(> .boxHead > .paneBtn:not(:disabled)),
+.guided .settingRow:has(> .settingOpen),
+.guided .sectionHead:has(> .settingOpen) { cursor: pointer; }
+@media (hover: hover) {
+  .guided section.box:has(> .boxHead > .paneBtn:not(:disabled)):hover,
+  .guided .settingRow:not(.on):has(> .settingOpen):hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+  .guided .sectionHead:has(> .settingOpen):hover h3 { color: var(--accent); }
+}
 .guided .paneBtn.on, .guided .settingOpen.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .guided .box.locked { opacity: 0.55; }
 .guided .kind h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
@@ -226,9 +235,18 @@
 .guided .paneHead { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; flex: none; }
 .guided .paneHead h2 { margin: 0; font-size: 18px; }
 .guided .paneHead .x { margin-left: auto; padding: 1px 10px; }
-.guided .panel { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; }
+.guided .panel { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; margin: 0 -14px; padding: 0 14px; }
 .guided .panel > * { flex-shrink: 0; }
-.guided .btnRow.doneRow { position: sticky; bottom: 0; z-index: 2; margin-top: auto; padding-top: 10px; background: var(--card); }
+/* Footer fixed at the bottom with a line over the full width (as Puzzle 0.1.4), content scrolls under it */
+.guided .btnRow.doneRow {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: auto -14px 0;
+  padding: 10px 14px 0;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+}
 .guided .paneSection { margin: 18px 0 8px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 15px; }
 .guided .aboutTable { border-collapse: collapse; font-size: 14px; }
 .guided .aboutTable th { text-align: left; font-weight: normal; color: var(--muted); padding: 3px 16px 3px 0; vertical-align: top; }
@@ -316,7 +334,8 @@
 .guided .notConnected p { margin-bottom: 8px; }
 
 /* Gallery in the right column: let the existing component use the space */
-.guided .galleryPane .panel { padding: 0; }
+.guided .galleryPane .panel { margin: 0; padding: 0; }
+.guided .galleryPane .btnRow.doneRow { margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; }
 
 /* Narrow (phone): the process is one column, every panel covers the screen */
 /* Quality preview: one photo of the selection with the filters applied */

@@ -11,6 +11,15 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.26',
+    released: false,
+    changes: [
+      { type: 'CHG', de: `Ein Klick irgendwo in eine Box mit [>] öffnet ihr Panel rechts (nochmals: zu), nicht nur der Klick auf [>]; das gilt für die Boxen links, die Einstellungszeilen und die Abschnitte mit [>] in den Panels. Knöpfe, Schalter und Felder darin behalten ihren eigenen Klick, markierter Text öffnet nichts (wie Puzzle).`, en: `A click anywhere in a box with [>] opens its panel on the right (again: closes), not only the click on [>]; this holds for the boxes on the left, the setting rows and the sections with [>] in the panels. Buttons, switches and fields inside keep their own click, selected text opens nothing (as Puzzle).` },
+      { type: 'CHG', de: `Die Fusszeile der Panels (Vorheriger, Nächster, Fertig) hat oben eine Linie über die ganze Breite; der Inhalt scrollt darunter durch (wie Puzzle).`, en: `The footer of the panels (previous, next, done) has a line over the full width on top; the content scrolls under it (as Puzzle).` },
+      { type: 'CHG', de: `TRUSTED_PROXIES hat keine Vorgabe mehr: Nur die Adressen aus der Variable gelten als Reverse Proxy, deren X-Real-IP / X-Forwarded-For zählen. Ohne Variable (oder leer) gilt kein Proxy, auch nicht im privaten Netz; Login-Sperre und Zählung nehmen dann die Adresse der Verbindung. Hinter einem Reverse Proxy die Variable setzen (wie Mosaik 0.5.20).`, en: `TRUSTED_PROXIES has no default any more: only the addresses in the variable count as reverse proxy whose X-Real-IP / X-Forwarded-For are used. Without the variable (or empty) no proxy counts, not even in a private network; the login lock and the counts then use the address of the connection. Behind a reverse proxy, set the variable (as Mosaik 0.5.20).` },
+    ],
+  },
+  {
     version: '1.0.25',
     released: false,
     changes: [

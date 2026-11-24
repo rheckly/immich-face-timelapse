@@ -874,9 +874,30 @@
         ? t('count.photosOf', { n: assetCount.assets_with_faces, name: person?.name || t('common.unnamed') })
         : ''
   );
+
+  // The whole box opens its panel (as Puzzle 0.1.14): a click into a box with
+  // [>] in its head, into a setting row or into a section head with [>] acts
+  // like the click on the [>] (again: closes). Controls inside keep their own
+  // click; the box does not become a button, keyboard and screen readers keep
+  // using the [>].
+  const BOX_SELECTOR = '.guided section.box, .guided .settingRow, .guided .sectionHead';
+  const CONTROLS = 'a,button,input,label,select,textarea,summary,[contenteditable]:not([contenteditable="false"])';
+  function boxLead(box) {
+    return box.querySelector(':scope > .boxHead > .paneBtn, :scope > .settingOpen');
+  }
+  function onBoxClick(e) {
+    if (e.defaultPrevented || !(e.target instanceof Element)) return;
+    if (e.target.closest(CONTROLS)) return;
+    const box = e.target.closest(BOX_SELECTOR);
+    const lead = box && boxLead(box);
+    // Selected text: do not open
+    if (!lead || lead.disabled || String(getSelection()).trim()) return;
+    lead.click();
+  }
 </script>
 
 <svelte:window bind:innerWidth onkeydown={onKeydown} />
+<svelte:document onclick={onBoxClick} />
 
 <div class="guided">
   <header>

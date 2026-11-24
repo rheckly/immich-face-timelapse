@@ -312,62 +312,37 @@ pub(crate) fn is_https(headers: &HeaderMap) -> bool {
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("https"))
 }
 
-/// Whether a peer may be the reverse proxy: on this machine or in a private
-/// network (Docker network, LAN). Only then is `X-Forwarded-For` believed.
-fn is_proxy(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_proxy(IpAddr::V4(v4));
-            }
-            // ::1 and unique local fc00::/7
-            v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00
-        }
-    }
-}
-
 /// The proxies from `TRUSTED_PROXIES` (comma list of addresses, invalid
-/// entries dropped; set but empty: none). `None` without the variable.
-fn trusted_proxies(value: Option<&str>) -> Option<HashSet<IpAddr>> {
-    value.map(|v| {
-        v.split(',')
-            .filter_map(lockout::parse_ip)
-            .map(lockout::normal)
-            .collect()
-    })
+/// entries dropped). No default in the code (design decision 55): without
+/// the variable, or set but empty, no peer counts as proxy.
+fn trusted_proxies(value: Option<&str>) -> HashSet<IpAddr> {
+    value
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(lockout::parse_ip)
+        .map(lockout::normal)
+        .collect()
 }
 
-fn env_trusted_proxies() -> Option<&'static HashSet<IpAddr>> {
-    static TRUSTED: OnceLock<Option<HashSet<IpAddr>>> = OnceLock::new();
-    TRUSTED
-        .get_or_init(|| trusted_proxies(std::env::var("TRUSTED_PROXIES").ok().as_deref()))
-        .as_ref()
+fn env_trusted_proxies() -> &'static HashSet<IpAddr> {
+    static TRUSTED: OnceLock<HashSet<IpAddr>> = OnceLock::new();
+    TRUSTED.get_or_init(|| trusted_proxies(std::env::var("TRUSTED_PROXIES").ok().as_deref()))
 }
 
-/// Client IP, the same for all services of the family: from a proxy,
-/// `X-Real-IP`, else the last `X-Forwarded-For` entry (the one the proxy
-/// added); from any other peer the socket IP, headers ignored.
+/// Client IP, the same for all services of the family: from a proxy of
+/// `TRUSTED_PROXIES`, `X-Real-IP`, else the last `X-Forwarded-For` entry (the
+/// one the proxy added); from any other peer the socket IP, headers ignored.
 pub fn client_ip(peer: Option<IpAddr>, headers: &HeaderMap) -> IpAddr {
     client_ip_with(peer, headers, env_trusted_proxies())
 }
 
-/// [`client_ip`] with the proxies of `TRUSTED_PROXIES`; without the variable
-/// any peer on this machine or in a private network counts as proxy.
-fn client_ip_with(
-    peer: Option<IpAddr>,
-    headers: &HeaderMap,
-    trusted: Option<&HashSet<IpAddr>>,
-) -> IpAddr {
+/// [`client_ip`] with the given proxies.
+fn client_ip_with(peer: Option<IpAddr>, headers: &HeaderMap, trusted: &HashSet<IpAddr>) -> IpAddr {
     let fallback = IpAddr::from([0, 0, 0, 0]);
     let Some(peer) = peer else {
         return fallback;
     };
-    let proxy = match trusted {
-        Some(list) => list.contains(&lockout::normal(peer)),
-        None => is_proxy(peer),
-    };
-    if !proxy {
+    if !trusted.contains(&lockout::normal(peer)) {
         return peer;
     }
     let real = headers
@@ -731,12 +706,13 @@ mod tests {
         h.insert("x-forwarded-for", "1.2.3.4, 5.6.7.8".parse().unwrap());
         let proxy: IpAddr = "172.18.0.5".parse().unwrap();
         let outside: IpAddr = "8.8.8.8".parse().unwrap();
+        let list = trusted_proxies(Some("172.18.0.5"));
         assert_eq!(
-            client_ip(Some(proxy), &h),
+            client_ip_with(Some(proxy), &h, &list),
             "5.6.7.8".parse::<IpAddr>().unwrap()
         );
-        assert_eq!(client_ip(Some(outside), &h), outside);
-        assert_eq!(client_ip(Some(proxy), &HeaderMap::new()), proxy);
+        assert_eq!(client_ip_with(Some(outside), &h, &list), outside);
+        assert_eq!(client_ip_with(Some(proxy), &HeaderMap::new(), &list), proxy);
     }
 
     #[test]
@@ -746,37 +722,43 @@ mod tests {
         h.insert("x-forwarded-for", "1.2.3.4, 5.6.7.8".parse().unwrap());
         h.insert("x-real-ip", " fe80::1%eth0 ".parse().unwrap());
         let proxy = ip("192.0.2.10");
-        // Without TRUSTED_PROXIES: private peers only, X-Real-IP first
-        assert_eq!(client_ip_with(Some(proxy), &h, None), proxy);
+        // Without TRUSTED_PROXIES: no proxy, not even in a private network
+        // (design decision 55, no default in the code)
+        let none = trusted_proxies(None);
+        assert!(none.is_empty());
+        assert_eq!(client_ip_with(Some(proxy), &h, &none), proxy);
         assert_eq!(
-            client_ip_with(Some(ip("172.18.0.5")), &h, None),
-            ip("fe80::1")
+            client_ip_with(Some(ip("172.18.0.5")), &h, &none),
+            ip("172.18.0.5")
         );
-        // With the list: exactly these addresses (also IPv4 in IPv6)
-        let list = trusted_proxies(Some(" 192.0.2.10 , nonsense,2001:db8::9")).unwrap();
+        assert_eq!(
+            client_ip_with(Some(ip("127.0.0.1")), &h, &none),
+            ip("127.0.0.1")
+        );
+        // With the list: exactly these addresses (also IPv4 in IPv6), X-Real-IP first
+        let list = trusted_proxies(Some(" 192.0.2.10 , nonsense,2001:db8::9"));
         assert_eq!(list.len(), 2);
-        assert_eq!(client_ip_with(Some(proxy), &h, Some(&list)), ip("fe80::1"));
+        assert_eq!(client_ip_with(Some(proxy), &h, &list), ip("fe80::1"));
         assert_eq!(
-            client_ip_with(Some(ip("::ffff:192.0.2.10")), &h, Some(&list)),
+            client_ip_with(Some(ip("::ffff:192.0.2.10")), &h, &list),
             ip("fe80::1")
         );
         assert_eq!(
-            client_ip_with(Some(ip("172.18.0.5")), &h, Some(&list)),
+            client_ip_with(Some(ip("172.18.0.5")), &h, &list),
             ip("172.18.0.5")
         );
         // Invalid X-Real-IP: the last X-Forwarded-For entry
         h.insert("x-real-ip", "unknown".parse().unwrap());
-        assert_eq!(client_ip_with(Some(proxy), &h, Some(&list)), ip("5.6.7.8"));
+        assert_eq!(client_ip_with(Some(proxy), &h, &list), ip("5.6.7.8"));
         // Invalid last entry: the peer
         h.insert("x-forwarded-for", "5.6.7.8, garbage".parse().unwrap());
-        assert_eq!(client_ip_with(Some(proxy), &h, Some(&list)), proxy);
+        assert_eq!(client_ip_with(Some(proxy), &h, &list), proxy);
         // Set but empty: no proxy at all
-        let none = trusted_proxies(Some("")).unwrap();
+        let empty = trusted_proxies(Some(""));
         assert_eq!(
-            client_ip_with(Some(ip("172.18.0.5")), &h, Some(&none)),
+            client_ip_with(Some(ip("172.18.0.5")), &h, &empty),
             ip("172.18.0.5")
         );
-        assert!(trusted_proxies(None).is_none());
     }
 
     #[test]
