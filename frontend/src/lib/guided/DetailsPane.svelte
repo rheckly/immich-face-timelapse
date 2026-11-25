@@ -9,10 +9,28 @@
     stepLabel, // (step) => label of the step
     stepSum, // (step, fromStandard) => short summary of its settings
     onstep, // (step, on) => a step was ticked or unticked
+    templates = [], // earlier timelapses: [{ id, label }]
+    ontemplate, // async (id) => take over its settings
+    onstart, // go to the first step after the details
     disabled = false,
   } = $props();
 
   let msg = $state('');
+  let tplMsg = $state('');
+  let tplId = $state('');
+  // Use a template (as Puzzle): the settings of an earlier timelapse, without person, sources and name
+  async function pickTemplate(e) {
+    const id = e.currentTarget.value;
+    tplMsg = '';
+    if (!id) return;
+    try {
+      await ontemplate(id);
+      tplMsg = t('det.tplDone', { name: templates.find((x) => x.id === id)?.label ?? id });
+    } catch {
+      tplMsg = t('det.tplFail');
+      tplId = '';
+    }
+  }
   // Order of the process: details, person, albums, period … create, result
   const ROWS = ['person', 'albums', ...CHOOSABLE, 'create', 'result'];
 
@@ -41,6 +59,16 @@
 <input id="g-det-for" type="text" maxlength="120" autocomplete="off" placeholder={t('det.forWhomPh')} bind:value={details.forWhom} oninput={saveDetails} {disabled} />
 <p class="muted small">{t('det.forWhomNote')}</p>
 
+{#if templates.length}
+  <label for="g-det-tpl">{t('det.tpl')}</label>
+  <select id="g-det-tpl" bind:value={tplId} onchange={pickTemplate} {disabled}>
+    <option value="">{t('det.tplNone')}</option>
+    {#each templates as tpl (tpl.id)}<option value={tpl.id}>{tpl.label}</option>{/each}
+  </select>
+  <p class="muted small">{t('det.tplNote')}</p>
+  {#if tplMsg}<p class="muted small" role="status">{tplMsg}</p>{/if}
+{/if}
+
 <label for="g-det-note">{t('det.note')}</label>
 <textarea id="g-det-note" rows="2" maxlength="2000" bind:value={details.note} oninput={saveDetails} {disabled}></textarea>
 <p class="muted small">{t('det.noteNote')}</p>
@@ -64,3 +92,9 @@
   <button type="button" disabled={disabled || !std.loaded} onclick={stepsAsDefault}>{t('det.stepsDef')}</button>
 </div>
 {#if msg}<p class="muted small" role="status">{msg}</p>{/if}
+
+<!-- Start as Puzzle: the first step, in addition to the footer. No "… and share right away":
+     a timelapse only has a link once it is rendered -->
+<div class="btnRow">
+  <button type="button" class="primary" onclick={onstart}>{t('det.start', { step: t('step.person') })}</button>
+</div>

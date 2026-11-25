@@ -124,7 +124,7 @@
   <input type="checkbox" class="sw" role="switch" bind:checked={pwOn} />
 </label>
 {#if pwOn}
-  <input type="password" class="pwNew" autocomplete="new-password" maxlength={PASSWORD_MAX} placeholder={t('share.passwordPlaceholder')} aria-label={t('share.passwordPlaceholder')} bind:value={password} />
+  <input type="password" autocomplete="new-password" maxlength={PASSWORD_MAX} placeholder={t('share.passwordPlaceholder')} aria-label={t('share.passwordPlaceholder')} bind:value={password} />
 {/if}
 <p class="muted small">{t('share.passwordHint')}</p>
 <div class="btnRow mt">
@@ -241,14 +241,5 @@
   }
   .err {
     color: var(--err);
-  }
-  .pwNew {
-    width: 100%;
-    box-sizing: border-box;
-    padding: 6px 8px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--bg);
-    color: var(--text);
   }
 </style>

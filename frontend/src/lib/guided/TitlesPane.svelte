@@ -239,24 +239,10 @@
     color: var(--accent);
     cursor: pointer;
   }
-  textarea {
-    width: 100%;
-    box-sizing: border-box;
-    padding: 6px 8px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--bg);
-    color: inherit;
-    font: inherit;
-    resize: vertical;
-  }
   input[type='color'] {
     width: 48px;
     height: 32px;
     padding: 2px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--bg);
   }
   input[type='text'] {
     width: 100%;

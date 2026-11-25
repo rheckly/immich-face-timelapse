@@ -11,6 +11,16 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.29',
+    released: false,
+    changes: [
+      { type: 'FIX', de: `Eingabefelder sehen aus wie in Puzzle: Text, Passwort, Suche, Datum, E-Mail, Web-Adresse, Zahl, Auswahl und mehrzeilige Felder wie «Interne Notiz» haben denselben Hintergrund, Rahmen, Radius und Abstand, in hell und dunkel; Platzhalter sind gedämpft; Farbfelder haben denselben Rahmen und Radius.`, en: `Input fields look as in Puzzle: text, password, search, date, email, URL, number, select and multi-line fields such as "Internal note" share the same background, border, radius and padding, in light and dark; placeholders are muted; colour fields have the same border and radius.` },
+      { type: 'NEW', de: `Schritt 1 «Face-Timelapse Details»: «Vorlage übernehmen» übernimmt die Einstellungen eines bisherigen Face-Timelapse, ohne Person, Quellen und Name, und hakt die Schritte an, die vom Standard abweichen (wie Puzzle). Die Auswahl erscheint erst, wenn es schon ein Face-Timelapse mit Video und gespeicherten Einstellungen gibt.`, en: `Step 1 "Timelapse details": "Use a template" takes over the settings of an earlier timelapse, without person, sources and name, and ticks the steps that differ from the default (as Puzzle). The choice only appears once there is a timelapse with a video and saved settings.` },
+      { type: 'NEW', de: `Schritt 1 hat unten einen Startknopf «Person wählen ›» zum ersten Schritt, zusätzlich zur Fussleiste (wie Puzzle). Den Schnellweg «… und gleich teilen» gibt es hier nicht: Ein Face-Timelapse hat erst nach dem Erstellen des Videos einen Link zum Teilen.`, en: `Step 1 has a start button "Choose person ›" at the bottom that goes to the first step, in addition to the footer (as Puzzle). There is no shortcut "… and share right away": a timelapse only has a link to share once its video is made.` },
+      { type: 'LNG', de: `Schritt 1 mit dem Wortlaut von Puzzle: «Für wen / Anlass (optional)», «Welche Schritte stellst du selber ein?» und «Schrittwahl als Standard speichern».`, en: `Step 1 uses the wording of Puzzle: "For whom / occasion (optional)", "Which steps do you set yourself?" and "Save step choice as default".` },
+    ],
+  },
+  {
     version: '1.0.28',
     released: false,
     changes: [

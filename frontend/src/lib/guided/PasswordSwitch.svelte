@@ -55,14 +55,8 @@
   }
   .pwRow input {
     flex: 1 1 160px;
+    width: auto;
     min-width: 0;
-    box-sizing: border-box;
-    padding: 6px 8px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--bg);
-    color: var(--text);
-    font: inherit;
   }
   .pwRow button,
   .pwChange {

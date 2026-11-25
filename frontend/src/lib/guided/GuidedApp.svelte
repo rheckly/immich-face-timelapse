@@ -1010,6 +1010,35 @@
     }
     return '';
   }
+  // Step 1 "Use a template" (as Puzzle, decision 64): earlier timelapses with a video
+  let templates = $derived(
+    outputFolders
+      .filter((f) => f.has_video && f.has_run)
+      .map((f) => ({ id: f.name, label: `${f.display_name ?? f.person ?? f.name}${f.version ? ' · ' + formatFolderVersion(f.version) : ''}` }))
+  );
+  // Takes over the settings of an earlier timelapse, without person, sources and name
+  // (as "Take over settings only"); steps that differ from the standard get a tick
+  async function templateFromRun(name) {
+    const res = await fetch(`${API.output}/${encodeURIComponent(name)}/run`);
+    if (!res.ok) throw new Error(String(res.status));
+    const run = await res.json();
+    if (!config || !run.processing || !run.video) throw new Error('no settings');
+    const next = $state.snapshot(config);
+    next.processing = $state.snapshot(run.processing);
+    next.video = $state.snapshot(run.video);
+    config = keepGlobal(next);
+    if (std.config) {
+      const mine = $state.snapshot(config);
+      details.steps = CHOOSABLE.filter((step) => {
+        const a = structuredClone(mine);
+        const b = structuredClone(mine);
+        copyStep(step, mine, a);
+        copyStep(step, std.config, b);
+        return JSON.stringify(a) !== JSON.stringify(b);
+      });
+    } else details.steps = [...CHOOSABLE];
+    saveDetails();
+  }
   // A step was unticked in step 1: back to the values of the standard
   function onDetailsStep(step, on) {
     if (!on && std.config && config) {
@@ -1411,7 +1440,7 @@
           {#if pane === 'family'}
             <FamilyPane {family} />
           {:else if pane === 'details'}
-            <DetailsPane stepLabel={stepL} {stepSum} onstep={onDetailsStep} disabled={busy} />
+            <DetailsPane stepLabel={stepL} {stepSum} onstep={onDetailsStep} {templates} ontemplate={templateFromRun} onstart={() => openPane('person')} disabled={busy} />
           {:else if pane === 'protocol'}
             <ProtocolPane />
           {:else if pane === 'about'}

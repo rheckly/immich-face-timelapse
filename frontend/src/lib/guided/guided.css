@@ -52,18 +52,26 @@
 .guided input.sw:checked::after { transform: translateX(16px); }
 .guided input.sw:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .guided input.sw:disabled { opacity: 0.75; cursor: default; }
-.guided input, .guided select, .guided button { font: inherit; color: inherit; }
-.guided input[type='number'], .guided input[type='text'], .guided input[type='date'], .guided input[type='search'], .guided select {
+.guided input, .guided select, .guided textarea, .guided button { font: inherit; color: inherit; }
+/* Input fields as Puzzle (decision 85): one rule for every text-like field, textarea included */
+.guided input[type='text'], .guided input[type='password'], .guided input[type='search'], .guided input[type='date'], .guided input[type='email'], .guided input[type='url'], .guided input[type='number'], .guided select, .guided textarea {
   width: 100%;
+  box-sizing: border-box;
   padding: 6px 8px;
   background: var(--bg);
+  color: var(--text);
   border: 1px solid var(--line);
   border-radius: 5px;
+  font: inherit;
 }
+.guided textarea { resize: vertical; }
+.guided input[type='color'] { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; }
+.guided select { min-height: 2.3em; }
+.guided input::placeholder, .guided textarea::placeholder { color: var(--muted); opacity: 1; }
 .guided input[type='range'] { width: 100%; margin: 0; accent-color: var(--accent); }
 .guided input[type='checkbox'] { accent-color: var(--accent); width: 16px; height: 16px; flex: none; }
 @media (pointer: coarse) {
-  .guided input, .guided select { font-size: 16px !important; }
+  .guided input, .guided select, .guided textarea { font-size: 16px !important; }
 }
 .guided button, .guided .btn {
   padding: 7px 13px;
