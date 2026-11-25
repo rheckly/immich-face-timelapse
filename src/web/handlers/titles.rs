@@ -133,6 +133,7 @@ pub async fn upload_title_image(
         return Err(internal(format!("Could not save '{}': {}", name, e)));
     }
     tracing::info!("Uploaded title image {} ({} bytes)", name, body.len());
+    crate::web::protocol::log("titleImageAdd", &name);
     Ok(Json(UploadedImage { name }))
 }
 

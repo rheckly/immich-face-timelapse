@@ -5,13 +5,14 @@
   // facts as muted lines and small action buttons, the counting rule below.
   import { t, locale } from './i18n.svelte.js';
   import { formatFolderVersion } from '../utils.js';
-  import { shares, loadShares, updateShare, setShareTitle, revokeShare, setShareActive, setShareDownload, offPrefix, deleteExpiredShares, TITLE_MAX, formatDate, todayIso, fromDay, linkEndDay, spanOk, pendingPrefix } from './shares.svelte.js';
+  import { shares, loadShares, updateShare, setShareTitle, revokeShare, setShareActive, setShareDownload, offPrefix, deleteExpiredShares, TITLE_MAX, formatDate, todayIso, fromDay, linkEndDay, spanOk, pendingPrefix, ZONE } from './shares.svelte.js';
   import ValiditySelect from './ValiditySelect.svelte';
   import CopyLink from './CopyLink.svelte';
   import PasswordSwitch from './PasswordSwitch.svelte';
 
   // folders: the output folders (for the timelapse's name); onopen(folder): open it in the history
-  let { folders = [], onopen } = $props();
+  // focus: token of a link to show (from Recent on the start page)
+  let { folders = [], onopen, focus = $bindable(null) } = $props();
 
   const FILTERS = ['active', 'expired', 'all'];
   let filter = $state('all'); // as in Mosaik: default "All"
@@ -23,6 +24,17 @@
     loadShares();
     const timer = setInterval(() => (now = Date.now()), 60_000);
     return () => clearInterval(timer);
+  });
+
+  // Recent on the start page opens a link: show all, scroll to it, mark it
+  let marked = $state(null);
+  $effect(() => {
+    if (!focus || !shares.loaded) return;
+    const token = focus;
+    focus = null;
+    filter = 'all';
+    marked = token;
+    requestAnimationFrame(() => document.getElementById('share-' + token)?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
   });
 
   const expired = (s) => !!s.expires_at && new Date(s.expires_at).getTime() <= now;
@@ -57,7 +69,7 @@
     else if (e.key === 'Escape') editing = null;
   }
   const videoUrl = (name) => `/output/${encodeURIComponent(name)}/${encodeURIComponent(name)}.mp4#t=1`;
-  const dateTime = (iso) => `${formatDate(iso)}, ${new Date(iso).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })}`;
+  const dateTime = (iso) => `${formatDate(iso)}, ${new Date(iso).toLocaleTimeString(locale(), { timeZone: ZONE, hour: '2-digit', minute: '2-digit' })}`;
   const validity = (s) => offPrefix(s, t) + validityOnly(s);
   function validityOnly(s) {
     if (!s.expires_at) return pendingPrefix(s, t) + t('shares.unlimited');
@@ -67,7 +79,9 @@
     if (pendingPrefix(s, t)) return pendingPrefix(s, t) + t('share.until', { date });
     return t('shares.left', { n: Math.max(1, Math.ceil((new Date(s.expires_at).getTime() - now) / 86_400_000)), date });
   }
-  const viewsText = (s) => (s.views ? t('shares.views', { n: s.views, date: dateTime(s.last_viewed_at) }) : t('shares.noViews'));
+  // Likes only when there are some (design 78)
+  const viewsText = (s) =>
+    (s.views ? t('shares.views', { n: s.views, date: dateTime(s.last_viewed_at) }) : t('shares.noViews')) + (s.likes ? ' · ' + t('shares.likes', { n: s.likes }) : '');
 
   async function run(fn) {
     busy = true;
@@ -129,7 +143,7 @@
     {/if}
     {#each list as s (s.token)}
       {@const gone = expired(s)}
-      <div class="shareRow" class:expired={gone}>
+      <div class="shareRow" id={'share-' + s.token} class:expired={gone} class:on={marked === s.token}>
         <video src={videoUrl(s.folder)} preload="metadata" muted playsinline aria-hidden="true" tabindex="-1"></video>
         <div class="shareMain">
           {#if editing?.token === s.token}
@@ -188,6 +202,7 @@
   .shareActions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .shareActions button, .shareActions select { width: auto; margin: 0; padding: 3px 8px; font-size: 13px; }
   .shareActions .fromDay { width: auto; margin: 0; padding: 2px 6px; font-size: 13px; }
+  .shareRow.on { border-color: var(--accent); }
   .shareRow.expired > video, .shareRow.expired strong, .shareRow.expired .shareFacts { opacity: 0.55; }
   /* FT only: the timelapse's name opens it in the history */
   .titleEdit { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

@@ -36,6 +36,11 @@
   import HistoryDetail from './HistoryDetail.svelte';
   import ReviewPane from './ReviewPane.svelte';
   import FamilyPane from './FamilyPane.svelte';
+  import DetailsPane from './DetailsPane.svelte';
+  import ProtocolPane from './ProtocolPane.svelte';
+  import WelcomePane from './WelcomePane.svelte';
+  import StandardSection from './StandardSection.svelte';
+  import { CHOOSABLE, std, loadStandard, saveStandard, copyStep, details, saveDetails, ownSteps, isOwn } from './standard.svelte.js';
   import { toPayload, FILTERS, CODECS, POSITIONS, frameSize, formatDuration } from './config.js';
   import { sanitizeFolderName, formatFolderVersion } from '../utils.js';
   import { handleError, showErrorAlert } from '../errorHandler.js';
@@ -46,15 +51,16 @@
 
   // ---------- Process ----------
   // Labels are getters so they follow the language
-  const STEPS = ['person', 'albums', 'period', 'quality', 'format', 'video', 'intro', 'outro', 'create', 'result'].map((key, i) => ({
+  const STEPS = ['details', 'person', 'albums', 'period', 'quality', 'format', 'video', 'intro', 'outro', 'create', 'result'].map((key, i) => ({
     box: key,
     pane: key,
     get label() {
       return `${i + 1}. ${t('step.' + key)}`;
     },
   }));
+  const stepL = (key) => STEPS.find((s) => s.box === key).label;
   const paneTitle = (k) =>
-    k === 'history' ? t('history.title') : k === 'family' ? t('family.title') : k === 'shares' ? t('shares.title') : k === 'about' ? t('about.title') : k === 'settings' ? t('settings.title') : (STEPS.find((s) => s.pane === k)?.label ?? '');
+    k === 'protocol' ? t('log.title') : k === 'history' ? t('history.title') : k === 'family' ? t('family.title') : k === 'shares' ? t('shares.title') : k === 'about' ? t('about.title') : k === 'settings' ? t('settings.title') : (STEPS.find((s) => s.pane === k)?.label ?? '');
   const pane2Title = (k) =>
     ({ adv: t('adv.title'), changelog: t('changelog.title'), music: t('music.title'), date: t('date.title'), pick: t('pick.title.' + titleWhich) })[k] ??
     FILTERS.find((f) => 'f:' + f.key === k)?.title ??
@@ -126,6 +132,7 @@
   }
   let right = $state(false); // gallery of the used photos
   let shareOpen = $state(false); // share panel right of the result
+  let shareFocus = $state(null); // link to show in "Shared timelapses" (from Recent)
   let histDetail = $state(null); // level 2: folder whose details are open from the history
   let histSub = $state(null); // level 3 right of the history details: 'video' | 'photos'
   let reviewOpen = $state(false); // level 2: pick the prepared photos before the video
@@ -182,6 +189,38 @@
     history.replaceState(null, '', location.pathname + location.hash);
     openFromShares(name);
   });
+
+  // Open panels in the address (E5, decision 73): '#<pane>' or '#<pane>/<pane2>'.
+  // Start: replaceState, each change: pushState, Back/Forward (popstate)
+  // restores panel by panel, a reload stays in the open panel. Panels that need
+  // a selection (history details, album, share, photos) are not kept.
+  const HASH_PANES = new Set([...STEPS.map((s) => s.pane), 'history', 'shares', 'family', 'about', 'settings', 'protocol']);
+  const HASH_PANE2 = { changelog: ['about'], adv: ['quality'], date: ['format'], music: ['video'], pick: ['intro', 'outro'] };
+  const pane2Fits = (p, p2) => (p2.startsWith('f:') ? p === 'quality' && FILTERS.some((f) => 'f:' + f.key === p2) : !!HASH_PANE2[p2]?.includes(p));
+  function panesFromHash() {
+    const [p, p2] = decodeURIComponent(location.hash.replace(/^#\/?/, '')).split('/');
+    if (!p || !HASH_PANES.has(p) || (p !== 'result' && STEPS.some((s) => s.pane === p) && stepLocked(p))) return { p: null, p2: null };
+    return { p, p2: p2 && pane2Fits(p, p2) ? p2 : null };
+  }
+  function applyHash() {
+    const { p, p2 } = panesFromHash();
+    if (p === pane && p2 === pane2) return;
+    closeRightOf('left');
+    pane = p;
+    pane2 = p2;
+  }
+  const paneHash = () => (pane ? '#' + pane + (pane2 ? '/' + pane2 : '') : '');
+  applyHash();
+  history.replaceState(null, '', location.pathname + location.search + paneHash());
+  $effect(() => {
+    const want = paneHash();
+    if (want !== location.hash) history.pushState(null, '', location.pathname + location.search + want);
+  });
+  $effect(() => {
+    window.addEventListener('popstate', applyHash);
+    return () => window.removeEventListener('popstate', applyHash);
+  });
+
   function openHistDetail(name) {
     const same = histDetail === name;
     closeRightOf('pane');
@@ -212,23 +251,73 @@
       loadShares();
     }
   }
-  async function goStep(i) {
+  // From the step row: like a click on the step on the left. On the phone the
+  // new panel slides in and the old one out as a copy (Next from the right,
+  // Previous from the left, as Puzzle)
+  async function goStep(i, back = false) {
     const step = STEPS[i];
-    if (step.pane) return openPane(step.pane);
-    closeRightOf('left'); // step without a panel: open its box on the left
-    if (closed.has(step.box)) toggleBox(step.box);
+    const old = document.querySelector('.guided aside.pane.l1');
+    const slide = narrow && old && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let ghost = null;
+    if (slide) {
+      ghost = old.cloneNode(true);
+      ghost.querySelectorAll('[id]').forEach((e) => e.removeAttribute('id'));
+      ghost.setAttribute('aria-hidden', 'true');
+      ghost.inert = true;
+      ghost.classList.add('pzLeave');
+      if (back) ghost.classList.add('toR');
+      old.parentNode.append(ghost);
+    }
+    openPane(step.pane);
     await tick();
-    document.getElementById(`g-box-${step.box}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    const pane = document.querySelector('.guided aside.pane.l1:not(.pzLeave)');
+    pane?.querySelector('.panel')?.scrollTo(0, 0);
+    if (slide && pane) {
+      pane.classList.remove('pzIn', 'fromL');
+      void pane.offsetWidth;
+      pane.classList.add('pzIn');
+      if (back) pane.classList.add('fromL');
+      setTimeout(() => {
+        ghost.remove();
+        pane.classList.remove('pzIn', 'fromL');
+      }, 300);
+    } else ghost?.remove();
   }
+  // ‹ Previous | Next › below a step panel; at the first and last step the
+  // missing button stays as a gap, a locked step is greyed out
   function stepNav(paneKey) {
     const i = STEPS.findIndex((s) => s.pane === paneKey);
-    if (i < 0) return [];
-    return [i - 1, i + 1]
-      .filter((j) => STEPS[j] && !stepLocked(STEPS[j].box))
-      .map((j) => ({ label: STEPS[j].label, onclick: () => goStep(j) }));
+    if (i < 0) return null;
+    const to = (j) =>
+      STEPS[j] ? { label: t('step.' + STEPS[j].box), disabled: stepLocked(STEPS[j].box), onclick: () => goStep(j, j < i) } : null;
+    // As default: the settings of this step (step 1: the step choice)
+    const asStd = paneKey === 'details' || CHOOSABLE.includes(paneKey);
+    return { prev: to(i - 1), next: to(i + 1), std: asStd && std.loaded && config ? { onclick: () => stepAsStandard(paneKey) } : null };
+  }
+  async function stepAsStandard(key) {
+    try {
+      if (key === 'details') {
+        await saveStandard({ steps: ownSteps() });
+        showToast(t('det.stepsDefDone'));
+        return;
+      }
+      const next = JSON.parse(JSON.stringify(std.config));
+      copyStep(key, $state.snapshot(config), next);
+      await saveStandard({ config: next });
+      showToast(t('pane.stdDone', { step: stepL(key) }));
+    } catch {
+      showToast(t('set.defFail'));
+    }
+  }
+  let toast = $state('');
+  let toastTimer = null;
+  function showToast(text) {
+    toast = text;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast = ''), 3000);
   }
   function stepLocked(box) {
-    if (box === 'person') return false;
+    if (box === 'person' || box === 'details') return false;
     if (box === 'result') return !resultFolder;
     return !person;
   }
@@ -291,6 +380,11 @@
   // Named people besides the chosen person, for "People" in the source picker
   let otherPeople = $derived(people.filter((p) => p.name && p.id !== person?.id));
   let outputFolders = $state([]);
+  // "{n} Face-Timelapses, zuletzt 24.11.2026" (design 81, as Puzzle)
+  let lastMade = $derived.by(() => {
+    const ts = Math.max(...outputFolders.map((f) => Date.parse(f.finished ?? f.created)).filter((x) => !Number.isNaN(x)));
+    return Number.isFinite(ts) ? new Date(ts).toLocaleDateString(locale(), { day: '2-digit', month: '2-digit', year: 'numeric' }) : '';
+  });
   let music = $state({ music_dir: '', available: false, tracks: [] });
   let musicState = $state({ loading: false, error: null });
 
@@ -415,6 +509,7 @@
       const data = await getJson(API.config);
       lastSaved = JSON.stringify(toPayload(data));
       config = data;
+      loadStandard().catch((e) => console.error('Failed to load the standard:', e));
     } catch (e) {
       configError = await handleError(t('err.loadSettings'), e);
     }
@@ -597,6 +692,17 @@
   });
   onMount(loadShares);
 
+  // Own version for the box "About" (decision 75)
+  let appVersion = $state('');
+  onMount(async () => {
+    try {
+      const res = await fetch(API.version);
+      if (res.ok) appVersion = String((await res.json()).version ?? '').replace(/^v/, '');
+    } catch {
+      // without it the box shows only Immich
+    }
+  });
+
   function handleConnectionChange(data) {
     const was = connected;
     connected = data.connected;
@@ -646,6 +752,7 @@
             others: others.map((o) => ({ id: o.id, kind: o.kind, name: o.name })),
             date_from: dateFrom || null,
             date_to: dateTo || null,
+            details: { name: details.name.trim(), for_whom: details.forWhom.trim(), note: details.note.trim(), steps: ownSteps() },
           },
         }),
       });
@@ -794,15 +901,24 @@
   // other settings stay (Advanced resets them).
   async function newTimelapse() {
     if (!confirm(t('confirm.new'))) return;
+    // The settings and the step choice of the standard (Settings); global
+    // values (versions to keep, workers) stay
     if (config) {
       try {
-        const defaults = await getJson(API.configDefaults);
-        if (defaults?.video?.intro) config.video.intro = defaults.video.intro;
-        if (defaults?.video?.outro) config.video.outro = defaults.video.outro;
+        await loadStandard();
+        const next = $state.snapshot(config);
+        next.processing = JSON.parse(JSON.stringify(std.config.processing));
+        next.video = JSON.parse(JSON.stringify(std.config.video));
+        config = keepGlobal(next);
       } catch (e) {
         saveState = await handleError(t('err.defaults'), e);
       }
     }
+    details.name = '';
+    details.forWhom = '';
+    details.note = '';
+    details.steps = null;
+    saveDetails();
     closeRightOf('left');
     historyFolder = null;
     rememberResult(null);
@@ -817,7 +933,7 @@
     dateTo = '';
     closed = new Set();
     writeJson(STORAGE_KEYS.guidedClosedBoxes, []);
-    pane = 'person';
+    pane = 'details';
     await tick();
     document.querySelector('.guided .col')?.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -854,6 +970,60 @@
     if (ti?.enabled) s += t('period.atMostSum', { n: ti.max_photos, range: t('period.' + ti.time_range) });
     return s;
   });
+  // Short summary of a step's settings, of the current timelapse or of the
+  // standard (step 1 and Settings)
+  function stepSum(step, fromStd) {
+    const c = fromStd ? std.config : config;
+    if (!c) return '';
+    const p = c.processing;
+    const v = c.video;
+    switch (step) {
+      case 'details':
+        return details.name || t('det.noNameYet');
+      case 'person':
+        return person?.name || t('det.noPerson');
+      case 'albums':
+        return picked.length === 0 ? t('det.allAlbums') : t('det.nAlbums', { n: picked.length });
+      case 'period': {
+        const ti = p.time_interval;
+        if (!ti?.enabled) return t('period.allDates');
+        return t('det.atMost', { n: ti.max_photos, range: t('period.' + ti.time_range) });
+      }
+      case 'quality': {
+        const on = FILTERS.filter((f) => p[f.key]?.enabled);
+        return t('quality.active', { n: on.length, total: FILTERS.length });
+      }
+      case 'format': {
+        const [fw, fh] = frameSize(p.output);
+        return `${fw} × ${fh} px, ${p.timestamp?.enabled ? t('format.dateSum', { pos: POSITIONS[p.timestamp.position] ?? '' }) : t('format.noDate')}`;
+      }
+      case 'video': {
+        const n = (v.music_tracks ?? []).length;
+        return `${v.framerate} fps, ${n ? t('music.nTracks', { n }) : t('music.none')}`;
+      }
+      case 'intro':
+      case 'outro': {
+        const card = v[step];
+        if (!card?.enabled) return t(step === 'intro' ? 'titles.offIntro' : 'titles.offOutro');
+        return t('titles.boxSecs', { secs: Number(card.duration_secs) });
+      }
+    }
+    return '';
+  }
+  // A step was unticked in step 1: back to the values of the standard
+  function onDetailsStep(step, on) {
+    if (!on && std.config && config) {
+      const next = $state.snapshot(config);
+      copyStep(step, std.config, next);
+      config = next;
+    }
+  }
+  // Settings > Standard: the current timelapse as standard
+  function currentAsStd() {
+    const c = $state.snapshot(config);
+    return { processing: c.processing, video: c.video };
+  }
+
   // Preview stills of the intro and outro, shown in their boxes and panels
   let introBody = $derived(previewBody(config?.video.intro));
   let outroBody = $derived(previewBody(config?.video.outro));
@@ -896,6 +1066,25 @@
   }
 </script>
 
+{#snippet welcome()}
+  <WelcomePane
+    {dark}
+    folders={outputFolders}
+    shareList={shares.list}
+    tracks={music.tracks?.length ?? 0}
+    onopen={openPane}
+    onchangelog={() => {
+      openPane('about');
+      openPane2('changelog');
+    }}
+    onfolder={openFromShares}
+    onlink={(token) => {
+      shareFocus = token;
+      openPane('shares');
+    }}
+  />
+{/snippet}
+
 <svelte:window bind:innerWidth onkeydown={onKeydown} />
 <svelte:document onclick={onBoxClick} />
 
@@ -922,7 +1111,7 @@
         {/each}
       {/if}
     </nav>
-    <ProfileButton />
+    <ProfileButton view="guided" onview={onswitch} />
   </header>
 
   {#if !connected}
@@ -947,6 +1136,9 @@
     <main bind:clientWidth={pageW} style:grid-template-columns={narrow ? null : fit.cols}>
       <!-- Left: the process -->
       <div class="col" class:offLeft={off('left')}>
+        {#if narrow && !pane}
+          <section class="card welcomeTop welcomeBody">{@render welcome()}</section>
+        {/if}
         {#if jobActive}
           {@const video = jobStatus === JOB_STATUS.compiling}
           <section class="card jobBar" role="status">
@@ -973,14 +1165,10 @@
           </section>
         {/if}
         <section class="card kind">
-          <h2>{t('view.title')}</h2>
-          <div class="seg">
-            <button type="button" onclick={() => onswitch('classic')} aria-pressed="false">{t('view.classic')}</button>
-            <button type="button" class="on" aria-pressed="true">{t('view.guided')}</button>
-          </div>
-          {#if familyOthers}<p class="familyAsk mt">{t('family.ask')}</p>{/if}
-          <div class="btnRow" class:mt={!familyOthers}>
-            <button type="button" class:primary={familyOthers} disabled={busy} title={busy ? t('job.newBusy') : null} onclick={newTimelapse}>{t('view.new')}</button>
+          <!-- As Puzzle and Reels: what to make today; guided or classic lives in the profile menu -->
+          <h2>{t('family.ask')}</h2>
+          <div class="btnRow">
+            <button type="button" class="primary" disabled={busy} title={busy ? t('job.newBusy') : null} onclick={newTimelapse}>{t('view.new')}</button>
             {#if familyOthers}
               <button type="button" class="familyBtn" class:on={pane === 'family'} title={t('family.openTitle')} onclick={() => openPane('family')}>{t('family.open')}</button>
             {/if}
@@ -992,13 +1180,20 @@
         <div id="g-box-history">
           <Box title={t('history.title')} paneOpen={pane === 'history'} onopen={() => openPane('history')}>
             <p class="muted">
-              {outputFolders.length === 0 ? t('history.noneYet') : t('history.n', { n: outputFolders.length })}
+              {outputFolders.length === 0 ? t('history.noneYet') : lastMade ? t('history.sum', { n: outputFolders.length, date: lastMade }) : t('history.n', { n: outputFolders.length })}
             </p>
           </Box>
         </div>
 
+        <div id="g-box-details">
+          <Box title={stepL('details')} done={!!details.name.trim()} paneOpen={pane === 'details'} onopen={() => openPane('details')}>
+            <p><strong>{details.name || t('det.noNameYet')}</strong>{#if details.forWhom}<br /><span class="muted">{details.forWhom}</span>{/if}</p>
+            <p class="muted">{t('det.ownSum', { n: ownSteps().length, total: CHOOSABLE.length })}</p>
+          </Box>
+        </div>
+
         <div id="g-box-person">
-          <Box title={STEPS[0].label} done={!!person} paneOpen={pane === 'person'} onopen={() => openPane('person')}>
+          <Box title={stepL('person')} done={!!person} paneOpen={pane === 'person'} onopen={() => openPane('person')}>
             {#if person}
               <div class="sumPerson">
                 <span class="avatar sm">
@@ -1015,7 +1210,7 @@
 
         <div id="g-box-albums">
           <Box
-            title={STEPS[1].label}
+            title={stepL('albums')}
             toggle
             closed={closed.has('albums')}
             ontoggle={() => toggleBox('albums')}
@@ -1055,13 +1250,15 @@
         </div>
 
         <div id="g-box-period">
-          <Box title={STEPS[2].label} locked={lock} done={!!person} paneOpen={pane === 'period'} onopen={() => openPane('period')}>
+          <Box title={stepL('period')} locked={lock} done={!!person} paneOpen={pane === 'period'} onopen={() => openPane('period')}>
+            {#if !isOwn('period')}<span class="stdTag" title={t('det.stdTagT')}>{t('det.stdTag')}</span>{/if}
             <p class:muted={lock}>{periodSummary}</p>
           </Box>
         </div>
 
         <div id="g-box-quality">
-          <Box title={STEPS[3].label} locked={lock || !config} done={settingsDone} paneOpen={pane === 'quality'} onopen={() => openPane('quality')}>
+          <Box title={stepL('quality')} locked={lock || !config} done={settingsDone} paneOpen={pane === 'quality'} onopen={() => openPane('quality')}>
+            {#if !isOwn('quality')}<span class="stdTag" title={t('det.stdTagT')}>{t('det.stdTag')}</span>{/if}
             {#if config}
               <p>{t('quality.active', { n: activeFilters.length, total: FILTERS.length })}</p>
               <p class="muted">{activeFilters.map((f) => f.title).join(', ') || t('quality.allUsed')}</p>
@@ -1072,7 +1269,8 @@
         </div>
 
         <div id="g-box-format">
-          <Box title={STEPS[4].label} locked={lock || !config} done={settingsDone} paneOpen={pane === 'format'} onopen={() => openPane('format')}>
+          <Box title={stepL('format')} locked={lock || !config} done={settingsDone} paneOpen={pane === 'format'} onopen={() => openPane('format')}>
+            {#if !isOwn('format')}<span class="stdTag" title={t('det.stdTagT')}>{t('det.stdTag')}</span>{/if}
             {#if config}
               {@const p = config.processing}
               {@const [fw, fh] = frameSize(p.output)}
@@ -1087,7 +1285,8 @@
         </div>
 
         <div id="g-box-video">
-          <Box title={STEPS[5].label} locked={lock || !config} done={settingsDone} paneOpen={pane === 'video'} onopen={() => openPane('video')}>
+          <Box title={stepL('video')} locked={lock || !config} done={settingsDone} paneOpen={pane === 'video'} onopen={() => openPane('video')}>
+            {#if !isOwn('video')}<span class="stdTag" title={t('det.stdTagT')}>{t('det.stdTag')}</span>{/if}
             {#if config}
               {@const v = config.video}
               <p class="muted">
@@ -1106,7 +1305,8 @@
         </div>
 
         <div id="g-box-intro">
-          <Box title={STEPS[6].label} locked={lock || !config} done={settingsDone} paneOpen={pane === 'intro'} onopen={() => openPane('intro')}>
+          <Box title={stepL('intro')} locked={lock || !config} done={settingsDone} paneOpen={pane === 'intro'} onopen={() => openPane('intro')}>
+            {#if !isOwn('intro')}<span class="stdTag" title={t('det.stdTagT')}>{t('det.stdTag')}</span>{/if}
             {#if config}
               <TitleCardSummary card={config.video.intro} which="intro" />
             {:else}
@@ -1116,7 +1316,8 @@
         </div>
 
         <div id="g-box-outro">
-          <Box title={STEPS[7].label} locked={lock || !config} done={settingsDone} paneOpen={pane === 'outro'} onopen={() => openPane('outro')}>
+          <Box title={stepL('outro')} locked={lock || !config} done={settingsDone} paneOpen={pane === 'outro'} onopen={() => openPane('outro')}>
+            {#if !isOwn('outro')}<span class="stdTag" title={t('det.stdTagT')}>{t('det.stdTag')}</span>{/if}
             {#if config}
               <TitleCardSummary card={config.video.outro} which="outro" />
             {:else}
@@ -1126,7 +1327,7 @@
         </div>
 
         <div id="g-box-create">
-          <Box title={STEPS[8].label} locked={lock && !jobActive} done={createDone} paneOpen={pane === 'create'} onopen={() => openPane('create')}>
+          <Box title={stepL('create')} locked={lock && !jobActive} done={createDone} paneOpen={pane === 'create'} onopen={() => openPane('create')}>
             {#if jobStatus === JOB_STATUS.cancelling}
               <p class="muted">{t('create.cancelling')}</p>
             {:else if busy}
@@ -1154,7 +1355,7 @@
         </div>
 
         <div id="g-box-result">
-          <Box title={STEPS[9].label} locked={!resultFolder} paneOpen={pane === 'result'} onopen={() => openPane('result')}>
+          <Box title={stepL('result')} locked={!resultFolder} paneOpen={pane === 'result'} onopen={() => openPane('result')}>
             <p class="muted">
               {#if !resultFolder}
                 {t('result.noneYet')}
@@ -1180,24 +1381,49 @@
           </Box>
         </div>
 
+        <div id="g-box-protocol">
+          <Box title={t('log.title')} paneOpen={pane === 'protocol'} onopen={() => openPane('protocol')}>
+            <p class="muted">{t('log.sum')}</p>
+          </Box>
+        </div>
+
         <div id="g-box-about">
           <Box title={t('about.title')} paneOpen={pane === 'about'} onopen={() => openPane('about')}>
-            <p class="muted">{t('about.sum')}</p>
+            <!-- Decision 75: dot in the status colour, own version, Immich version -->
+            <p class="muted aboutSum">
+              <span class="statusDot {immich.status}" title={immich.status === 'connected' ? t('immich.connected') : immich.status === 'checking' ? t('immich.checking') : t('immich.error')}></span>
+              {appVersion || '…'}{#if immich.version} · Immich {immich.version.replace(/^v/, '')}{/if}
+            </p>
           </Box>
         </div>
       </div>
 
+      <!-- Start page while no panel is open (as Puzzle) -->
+      {#if !pane && !narrow}
+        <aside class="pane l1 welcomePane" aria-label={t('home.welcome')}>
+          <div class="panel welcomeBody">{@render welcome()}</div>
+        </aside>
+      {/if}
+
       <!-- Level 1: the panel of a step -->
       {#if pane}
-        <Pane title={paneTitle(pane)} level={1} offLeft={off('pane')} nav={stepNav(pane)} onclose={() => closeRightOf('left')}>
+        <Pane title={paneTitle(pane)} level={1} offLeft={off('pane')} steps={stepNav(pane)} onclose={() => closeRightOf('left')}>
           {#if pane === 'family'}
             <FamilyPane {family} />
+          {:else if pane === 'details'}
+            <DetailsPane stepLabel={stepL} {stepSum} onstep={onDetailsStep} disabled={busy} />
+          {:else if pane === 'protocol'}
+            <ProtocolPane />
           {:else if pane === 'about'}
             <AboutPane {immich} onretry={checkConnection} changelogOpen={pane2 === 'changelog'} onchangelog={() => openPane2('changelog')} />
           {:else if pane === 'settings'}
-            {#if config}<SettingsPane bind:config />{:else}<p class="muted">{t('common.loading')}</p>{/if}
+            {#if config}
+              <!-- Decision 76: standard first, then own settings, then the address of the live links -->
+              <StandardSection stepLabel={stepL} {stepSum} current={currentAsStd} />
+              <SettingsPane bind:config />
+            {:else}<p class="muted">{t('common.loading')}</p>{/if}
           {:else if pane === 'shares'}
-            <SharesPane folders={outputFolders} onopen={openFromShares} />
+            <SharesPane folders={outputFolders} onopen={openFromShares} bind:focus={shareFocus} />
           {:else if pane === 'history'}
             <HistoryPane
               folders={outputFolders}
@@ -1259,7 +1485,7 @@
               {busy}
               {starting}
               onstart={startProcessing}
-              onresult={() => goStep(9)}
+              onresult={() => goStep(STEPS.length - 1)}
               openedResult={historyFolder && !busy && jobStatus === JOB_STATUS.idle ? historyFolder : null}
               stale={resultStale}
               {reviewOpen}
@@ -1374,4 +1600,5 @@
       {/if}
     </main>
   {/if}
+  {#if toast}<div class="toast" role="status">{toast}</div>{/if}
 </div>

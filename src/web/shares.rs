@@ -142,7 +142,19 @@ pub struct Share {
     /// never the password itself, never sent to the UI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// Who likes the link (design 78, as Puzzle): the first 16 hex digits of
+    /// `sha256("<token>:<visitor>")`, never the visitor id itself; at most
+    /// [`LIKES_MAX`]. Never sent to the UI or the shares API.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub likers: Vec<String>,
+    /// Likes set per local day (the last [`VIEW_DAYS`] days); taking a like
+    /// back does not subtract.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub like_days: BTreeMap<NaiveDate, u64>,
 }
+
+/// Likes kept per link (as Puzzle).
+const LIKES_MAX: usize = 10_000;
 
 fn metadata_default() -> bool {
     true
@@ -176,9 +188,31 @@ fn view_days(days: &BTreeMap<NaiveDate, u64>, today: NaiveDate) -> Vec<ViewDay> 
         .collect()
 }
 
-/// Today in the time zone of the container (`TZ`).
+/// One day in `likeDays` (design 79, the rules of `viewDays`).
+#[derive(Serialize, Debug, PartialEq)]
+struct LikeDay {
+    date: NaiveDate,
+    likes: u64,
+}
+
+/// Days with likes set, newest first, the last [`VIEW_DAYS`] days only.
+fn like_days(days: &BTreeMap<NaiveDate, u64>, today: NaiveDate) -> Vec<LikeDay> {
+    view_days(days, today)
+        .into_iter()
+        .map(|d| LikeDay {
+            date: d.date,
+            likes: d.views,
+        })
+        .collect()
+}
+
+/// Time zone of all link days (validity, start, views, likes): "Gültig bis
+/// TT.MM." means until 23:59:59 Zurich time on that day, whatever `TZ` says.
+const ZONE: chrono_tz::Tz = chrono_tz::Europe::Zurich;
+
+/// Today in Zurich.
 fn local_today() -> NaiveDate {
-    chrono::Local::now().date_naive()
+    Utc::now().with_timezone(&ZONE).date_naive()
 }
 
 impl Share {
@@ -215,6 +249,17 @@ struct ShareStore {
     /// Public address of the share listener, e.g. `https://share.example.com`.
     #[serde(default)]
     public_url: String,
+    /// "Erstellt mit" (design 78, as Puzzle): address behind "Mach dein
+    /// eigenes Face-Timelapse" on the recipient page, `""` = no link.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    made_with_url: String,
+    /// Own text for that link, `""` = "Mach dein eigenes Face-Timelapse".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    made_with_text: String,
+    /// "© <year> by <copyright>" on the recipient page; only in this file,
+    /// not in the app (as Puzzle).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    copyright: String,
     #[serde(default)]
     shares: Vec<Share>,
 }
@@ -497,6 +542,8 @@ pub struct ShareInfo {
     pub expired: bool,
     /// Has a password (design decision 49); the hash itself stays here.
     pub protected: bool,
+    /// Number of likes (design 78); who likes it stays here.
+    pub likes: u64,
 }
 
 #[derive(Serialize)]
@@ -508,6 +555,9 @@ pub struct SharesResponse {
     /// A value saved in the settings overrides the stack default.
     pub own_url: bool,
     pub share_port: u16,
+    /// "Erstellt mit" on the recipient page (design 78).
+    pub made_with_url: String,
+    pub made_with_text: String,
     pub shares: Vec<ShareInfo>,
 }
 
@@ -516,11 +566,15 @@ fn info(mut share: Share, public_url: &str) -> ShareInfo {
         (!public_url.is_empty()).then(|| format!("{}/{}/", link_base(public_url), share.token));
     let expired = share.is_expired(Utc::now());
     let protected = share.password.take().is_some();
+    let likes = share.likers.len() as u64;
+    share.likers.clear();
+    share.like_days.clear();
     ShareInfo {
         share,
         url,
         expired,
         protected,
+        likes,
     }
 }
 
@@ -633,6 +687,11 @@ struct ListedShare {
     /// Views per local day, newest first (design decision 37).
     #[serde(rename = "viewDays")]
     view_days: Vec<ViewDay>,
+    /// Number of likes (design 78), no hash and no id.
+    likes: u64,
+    /// Likes set per local day, newest first (design 79).
+    #[serde(rename = "likeDays")]
+    like_days: Vec<LikeDay>,
     preview: Option<String>,
     open: String,
     /// Smart Albums may revoke it (`DELETE /api/internal/shares/<id>`).
@@ -698,6 +757,8 @@ fn listed(share: &Share, person: Option<String>, public_url: &str, app_url: &str
         protected: share.password.is_some(),
         views: Some(share.views),
         view_days: view_days(&share.view_days, local_today()),
+        likes: share.likers.len() as u64,
+        like_days: like_days(&share.like_days, local_today()),
         open: format!("{app_url}/?open={}", urlencoding::encode(&share.folder)),
         revocable: true,
         actions: ACTIONS,
@@ -782,6 +843,7 @@ async fn internal_revoke(Path(id): Path<String>, headers: HeaderMap) -> Response
         return e.into_response();
     }
     tracing::info!("Share revoked by Smart Albums");
+    crate::web::protocol::log_with("linkDelete", "", Some(&id), None, false);
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -961,10 +1023,12 @@ async fn internal_change(
         return StatusCode::NOT_FOUND.into_response();
     };
     *share = changed;
+    let item = share_item(share);
     if let Err(e) = save(&store).await {
         return e.into_response();
     }
     tracing::info!("Share changed by Smart Albums");
+    crate::web::protocol::log_with("linkEdit", &item, Some(&id), None, false);
     Json(entry).into_response()
 }
 
@@ -1002,27 +1066,96 @@ async fn list_shares(
         public_url,
         default_url,
         share_port: share_port(),
+        made_with_url: store.made_with_url,
+        made_with_text: store.made_with_text,
     }))
 }
 
 #[derive(Deserialize)]
 pub struct SettingsRequest {
-    pub public_url: String,
+    /// Missing = unchanged (the section "Erstellt mit" sends only its fields).
+    #[serde(default)]
+    pub public_url: Option<String>,
+    #[serde(default)]
+    pub made_with_url: Option<String>,
+    #[serde(default)]
+    pub made_with_text: Option<String>,
+}
+
+/// Address behind "Mach dein eigenes …": empty, or http(s) without spaces
+/// and quotes; `https://` is added when the scheme is missing.
+fn made_with_url(url: &str) -> Result<String, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Ok(String::new());
+    }
+    let url = if url.contains("://") {
+        url.to_string()
+    } else {
+        format!("https://{url}")
+    };
+    if !(url.starts_with("https://") || url.starts_with("http://"))
+        || url.len() > 300
+        || url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\'))
+    {
+        return Err("Ungültige Adresse".into());
+    }
+    Ok(url)
+}
+
+/// Own link text: trimmed, at most 80 characters, no control characters.
+fn made_with_text(text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if text.chars().count() > 80 || text.chars().any(char::is_control) {
+        return Err("Text zu lang (höchstens 80 Zeichen)".into());
+    }
+    Ok(text.to_string())
 }
 
 async fn update_settings(
     Json(req): Json<SettingsRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let url = normalize_url(&req.public_url).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let bad = |e| (StatusCode::BAD_REQUEST, e);
+    let url = req
+        .public_url
+        .as_deref()
+        .map(normalize_url)
+        .transpose()
+        .map_err(bad)?;
+    let mw_url = req
+        .made_with_url
+        .as_deref()
+        .map(made_with_url)
+        .transpose()
+        .map_err(bad)?;
+    let mw_text = req
+        .made_with_text
+        .as_deref()
+        .map(made_with_text)
+        .transpose()
+        .map_err(bad)?;
     let _guard = LOCK.lock().await;
     let mut store = load().await;
-    store.public_url = url.clone();
+    if let Some(url) = url {
+        store.public_url = url;
+    }
+    if let Some(v) = mw_url {
+        store.made_with_url = v;
+    }
+    if let Some(v) = mw_text {
+        store.made_with_text = v;
+    }
     save(&store).await?;
     // Empty = back to the stack default
-    let public_url = effective_url(&url, &env_public_url());
-    Ok(Json(
-        serde_json::json!({ "public_url": public_url, "own_url": !url.is_empty() }),
-    ))
+    let public_url = effective_url(&store.public_url, &env_public_url());
+    Ok(Json(serde_json::json!({
+        "public_url": public_url,
+        "own_url": !store.public_url.is_empty(),
+        "made_with_url": store.made_with_url,
+        "made_with_text": store.made_with_text,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1075,12 +1208,12 @@ async fn create_share(
     {
         return Err((
             StatusCode::NOT_FOUND,
-            "Dieser Zeitraffer hat kein Video".into(),
+            "Dieses Face-Timelapse hat kein Video".into(),
         ));
     }
     let now = Utc::now();
-    let start = valid_from(&chrono::Local, req.valid_from, now)?;
-    let expires_at = expiry(&chrono::Local, req.days, req.until, now)?;
+    let start = valid_from(&ZONE, req.valid_from, now)?;
+    let expires_at = expiry(&ZONE, req.days, req.until, now)?;
     check_span(start, expires_at)?;
     let password = match req.password.as_deref().filter(|p| !p.is_empty()) {
         Some(p) => Some(ui_password(p)?),
@@ -1099,6 +1232,8 @@ async fn create_share(
         views: 0,
         last_viewed_at: None,
         view_days: BTreeMap::new(),
+        likers: Vec::new(),
+        like_days: BTreeMap::new(),
         active: true,
         off_since: None,
         password,
@@ -1108,6 +1243,13 @@ async fn create_share(
     store.shares.push(share.clone());
     save(&store).await?;
     tracing::info!("Shared {} until {:?}", share.folder, share.expires_at);
+    crate::web::protocol::log_with(
+        "linkNew",
+        &share_item(&share),
+        Some(&share.token),
+        None,
+        false,
+    );
     let public_url = effective_url(&store.public_url, &env_public_url());
     Ok(Json(info(share, &public_url)))
 }
@@ -1147,12 +1289,12 @@ async fn update_share(
 ) -> Result<Json<ShareInfo>, (StatusCode, String)> {
     let now = Utc::now();
     let expires_at = match (req.until, req.days) {
-        (Some(until), _) => Some(expiry(&chrono::Local, None, Some(until), now)?),
-        (None, Some(days)) => Some(expiry(&chrono::Local, days, None, now)?),
+        (Some(until), _) => Some(expiry(&ZONE, None, Some(until), now)?),
+        (None, Some(days)) => Some(expiry(&ZONE, days, None, now)?),
         (None, None) => None,
     };
     let start = match req.valid_from {
-        Some(day) => Some(valid_from(&chrono::Local, day, now)?),
+        Some(day) => Some(valid_from(&ZONE, day, now)?),
         None => None,
     };
     let password = match req.password {
@@ -1192,6 +1334,14 @@ async fn update_share(
     }
     let share = share.clone();
     save(&store).await?;
+    // Switching several things in a row is one entry (10 minutes)
+    crate::web::protocol::log_with(
+        "linkEdit",
+        &share_item(&share),
+        Some(&share.token),
+        None,
+        true,
+    );
     let public_url = effective_url(&store.public_url, &env_public_url());
     Ok(Json(info(share, &public_url)))
 }
@@ -1199,11 +1349,18 @@ async fn update_share(
 async fn delete_share(Path(token): Path<String>) -> Result<StatusCode, (StatusCode, String)> {
     let _guard = LOCK.lock().await;
     let mut store = load().await;
+    let item = store
+        .shares
+        .iter()
+        .find(|s| s.token == token)
+        .map(share_item)
+        .unwrap_or_default();
     if !remove_share(&mut store, &token) {
         return Err((StatusCode::NOT_FOUND, "Link nicht gefunden".into()));
     }
     save(&store).await?;
     tracing::info!("Share revoked");
+    crate::web::protocol::log_with("linkDelete", &item, Some(&token), None, false);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1330,7 +1487,159 @@ async fn record_view(token: &str, method: &Method, headers: &HeaderMap, peer: Op
         if let Err((_, e)) = save(&store).await {
             tracing::warn!("Cannot count share view: {e}");
         }
+        let item = store
+            .shares
+            .iter()
+            .find(|s| s.token == token)
+            .map(share_item)
+            .unwrap_or_default();
+        crate::web::protocol::log_with("linkView", &item, Some(token), None, false);
     }
+}
+
+/// The visitor id of a like (`X-Visitor`, 16 random bytes as hex in the
+/// browser): 8 to 64 of `A-Z a-z 0-9 _ -`.
+fn valid_visitor(v: &str) -> bool {
+    (8..=64).contains(&v.len())
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// What is kept of a liker: `sha256("<token>:<visitor>")`, 16 hex digits.
+fn liker(token: &str, visitor: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("{token}:{visitor}").as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Sets (`on`) or takes back the like of `hash`; `true` when it changed.
+/// A set like counts for `today`; at [`LIKES_MAX`] no new one is taken.
+fn set_like(share: &mut Share, hash: &str, on: bool, today: NaiveDate) -> bool {
+    let has = share.likers.iter().any(|h| h == hash);
+    if on && !has {
+        if share.likers.len() >= LIKES_MAX {
+            return false;
+        }
+        share.likers.push(hash.to_string());
+        *share.like_days.entry(today).or_default() += 1;
+        share.like_days.retain(|&d, _| recent_day(d, today));
+        true
+    } else if !on && has {
+        share.likers.retain(|h| h != hash);
+        true
+    } else {
+        false
+    }
+}
+
+#[derive(Deserialize)]
+struct LikeRequest {
+    on: bool,
+}
+
+/// The link and the liker hash of a like request, or the answer: hint
+/// status for links that show nothing, 403 while locked, 400 without a
+/// valid visitor id.
+async fn like_target(
+    state: &AppState,
+    path: SharePath,
+    headers: &HeaderMap,
+) -> Result<(String, String), Box<Response>> {
+    if path.root().await.is_none() {
+        return Err(Box::new(hint_status(Hint::Invalid)));
+    }
+    let share = match lookup(state, &path.token).await {
+        Lookup::Found(s, _) => s,
+        Lookup::Hint(h) => return Err(Box::new(hint_status(h))),
+    };
+    if locked(&share, headers) {
+        return Err(Box::new(StatusCode::FORBIDDEN.into_response()));
+    }
+    let visitor = headers
+        .get("x-visitor")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !valid_visitor(visitor) {
+        return Err(Box::new(StatusCode::BAD_REQUEST.into_response()));
+    }
+    let hash = liker(&share.token, visitor);
+    Ok((share.token, hash))
+}
+
+fn like_answer(likes: usize, liked: bool) -> Response {
+    let mut res = Json(serde_json::json!({ "likes": likes, "liked": liked })).into_response();
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+/// `GET <link>/like`: number of likes and whether this visitor likes it.
+async fn share_like_state(
+    State(state): State<AppState>,
+    Path(path): Path<SharePath>,
+    headers: HeaderMap,
+) -> Response {
+    let (token, hash) = match like_target(&state, path, &headers).await {
+        Ok(t) => t,
+        Err(res) => return *res,
+    };
+    let _guard = LOCK.lock().await;
+    let store = load().await;
+    match store.shares.iter().find(|s| s.token == token) {
+        Some(s) => like_answer(s.likers.len(), s.likers.contains(&hash)),
+        None => hint_status(Hint::Invalid),
+    }
+}
+
+/// `POST <link>/like` with `{"on":bool}` (design 78): sets or takes back the
+/// like of this visitor; answers `{"likes":n,"liked":bool}`.
+async fn share_like(
+    State(state): State<AppState>,
+    Path(path): Path<SharePath>,
+    headers: HeaderMap,
+    Json(req): Json<LikeRequest>,
+) -> Response {
+    let (token, hash) = match like_target(&state, path, &headers).await {
+        Ok(t) => t,
+        Err(res) => return *res,
+    };
+    let _guard = LOCK.lock().await;
+    let mut store = load().await;
+    let Some(s) = store.shares.iter_mut().find(|s| s.token == token) else {
+        return hint_status(Hint::Invalid);
+    };
+    let changed = set_like(s, &hash, req.on, local_today());
+    let (likes, liked, item) = (s.likers.len(), s.likers.contains(&hash), share_item(s));
+    if changed {
+        if let Err((_, e)) = save(&store).await {
+            tracing::warn!("Cannot save like: {e}");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        let what = if req.on { "likeOn" } else { "likeOff" };
+        crate::web::protocol::log_with(what, &item, Some(&token), None, false);
+    }
+    like_answer(likes, liked)
+}
+
+/// Name of a link in the protocol: its title, else the timelapse folder.
+fn share_item(s: &Share) -> String {
+    if s.title.trim().is_empty() {
+        s.folder.clone()
+    } else {
+        s.title.clone()
+    }
+}
+
+/// Everything on the public port is done by a visitor (protocol).
+async fn as_visitor(req: Request, next: axum::middleware::Next) -> Response {
+    crate::web::protocol::with_actor(
+        crate::web::protocol::Actor::new("visitor", ""),
+        next.run(req),
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -1348,6 +1657,11 @@ pub fn public_router(state: AppState) -> Router {
         .route("/{prefix}/{token}/video.mp4", get(share_video))
         .route("/{prefix}/{token}/poster.jpg", get(share_poster))
         .route("/{prefix}/{token}/photos.zip", get(share_photos))
+        // Like (design 78): GET = state for this visitor, POST {"on":bool}
+        .route(
+            "/{prefix}/{token}/like",
+            get(share_like_state).post(share_like),
+        )
         .route("/favicon.svg", get(crate::web::auth::favicon))
         .route("/{prefix}/favicon.svg", get(crate::web::auth::favicon))
         .route(
@@ -1355,6 +1669,7 @@ pub fn public_router(state: AppState) -> Router {
             get(|| async { robots_txt(&current_prefix().await) }),
         )
         .fallback(nothing_here)
+        .layer(axum::middleware::from_fn(as_visitor))
         .layer(SetResponseHeaderLayer::overriding(
             header::HeaderName::from_static("x-robots-tag"),
             HeaderValue::from_static("noindex, nofollow"),
@@ -1448,7 +1763,7 @@ impl Hint {
                 "Please open it again from that day on.",
             ),
             (Hint::Base, false) => (
-                "Hier liegt kein Zeitraffer",
+                "Hier liegt kein Face-Timelapse",
                 "Diese Adresse allein zeigt nichts an.".into(),
                 "Öffne den ganzen Link, den du bekommen hast.",
             ),
@@ -1544,7 +1859,7 @@ fn visitor_english(headers: &HeaderMap) -> bool {
 /// "Dieser Link ist ab 24.12.2026 gültig." in the visitor's language, the
 /// start day in local time.
 fn not_yet_text(from: DateTime<Utc>, english: bool) -> String {
-    let day = from.with_timezone(&chrono::Local).date_naive();
+    let day = from.with_timezone(&ZONE).date_naive();
     if english {
         format!("This link is valid from {}.", day.format("%-d %b %Y"))
     } else {
@@ -1610,9 +1925,10 @@ fn esc(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn expiry_text(share: &Share) -> String {
+fn expiry_text(share: &Share, english: bool) -> String {
     match share.expires_at {
-        Some(e) => format!("Link gültig bis {}", e.format("%d.%m.%Y")),
+        Some(e) if english => format!("Valid until {}", e.with_timezone(&ZONE).format("%-d %b %Y")),
+        Some(e) => format!("Gültig bis {}", e.with_timezone(&ZONE).format("%d.%m.%Y")),
         None => String::new(),
     }
 }
@@ -1650,78 +1966,181 @@ async fn share_page(
     let base = format!("{}{root}/{}", origin(&headers), share.token);
     let output_dir = state.config.read().await.output_dir.clone();
     let title = page_title(&share, &output_dir).await;
-    let t = esc(&title);
-    let desc = esc(&expiry_text(&share));
-    let mut buttons = String::new();
+    let en = english(&headers, query);
+    let (made_url, made_text, copyright) = {
+        let _guard = LOCK.lock().await;
+        let store = load().await;
+        (store.made_with_url, store.made_with_text, store.copyright)
+    };
+    let tr = |de: &'static str, en_text: &'static str| if en { en_text } else { de };
+    let desc = expiry_text(&share, en);
+    let mut bar = String::new();
     if share.download {
-        buttons += &format!(
-            "<a class=\"dl\" href=\"{base}/video.mp4?download=1\" download=\"{}.mp4\">&#8681; Video herunterladen</a>",
-            esc(&download_name(&share))
+        bar += &format!(
+            "<a href=\"{base}/video.mp4?download=1\" download=\"{}.mp4\">{}</a>",
+            esc(&download_name(&share)),
+            tr("Video herunterladen", "Download video")
         );
     }
     if share.photos {
-        buttons += &format!(
-            "<a class=\"dl\" href=\"{base}/photos.zip\" download=\"{}-Fotos.zip\">&#8681; Fotos herunterladen (ZIP)</a>",
-            esc(&download_name(&share))
+        bar += &format!(
+            "<a href=\"{base}/photos.zip\" download=\"{}-Fotos.zip\">{}</a>",
+            esc(&download_name(&share)),
+            tr("Fotos herunterladen (ZIP)", "Download photos (ZIP)")
         );
     }
-    let download = if buttons.is_empty() {
+    // Footer (design 78): "Erstellt mit Face-Timelapse" (· link), "© <year> by …"
+    let mut foot = format!("<span>{} Face-Timelapse", tr("Erstellt mit", "Made with"));
+    if !made_url.is_empty() {
+        let label = if made_text.is_empty() {
+            tr(
+                "Mach dein eigenes Face-Timelapse",
+                "Make your own Face-Timelapse",
+            )
+            .to_string()
+        } else {
+            made_text
+        };
+        foot += &format!(
+            " · <a href=\"{}\" target=\"_blank\" rel=\"noopener\">{}</a>",
+            esc(&made_url),
+            esc(&label)
+        );
+    }
+    foot += "</span>";
+    if !copyright.trim().is_empty() {
+        foot += &format!(
+            "<span>© {} by {}</span>",
+            Utc::now().with_timezone(&ZONE).format("%Y"),
+            esc(copyright.trim())
+        );
+    }
+    // Data for the script; "<" escaped so nothing can end the script
+    let data = serde_json::json!({
+        "url": format!("{root}/{}/like", share.token),
+        "likes": share.likers.len(),
+        "like": tr("Gefällt mir", "Like"),
+        "liked1": tr("Dir gefällt das, zusammen {n} Like", "You like this, {n} like in total"),
+        "likedN": tr("Dir gefällt das, zusammen {n} Likes", "You like this, {n} likes in total"),
+    })
+    .to_string()
+    .replace('<', "\\u003c");
+    let sub = if desc.is_empty() {
         String::new()
     } else {
-        format!("<div class=\"dls\">{buttons}</div>\n  ")
+        format!("<p>{}</p>", esc(&desc))
     };
-    let umami = crate::web::analytics::share_tag(&root);
-    let html = format!(
-        r#"<!DOCTYPE html>
-<html lang="de">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow">
-<link rel="icon" type="image/svg+xml" href="{root}/favicon.svg">
-<title>{t}</title>
-<meta property="og:type" content="video.other">
-<meta property="og:title" content="{t}">
-<meta name="twitter:title" content="{t}">
-<meta property="og:description" content="{desc}">
-<meta property="og:url" content="{base}/">
-<meta property="og:image" content="{base}/poster.jpg">
-<meta property="og:image:type" content="image/jpeg">
-<meta property="og:video" content="{base}/video.mp4">
-<meta property="og:video:secure_url" content="{base}/video.mp4">
-<meta property="og:video:type" content="video/mp4">
-<meta name="twitter:card" content="summary_large_image">
-{umami}<style>
-  /* App palette (Mosaik design template), follows the system theme */
-  :root {{ --bg: #f4f4f2; --card: #fff; --text: #23272b; --muted: #667; --line: #dcdcd8; --accent: #2f6f8f; --on-accent: #fff; --shadow: rgba(0, 0, 0, .15); color-scheme: light; }}
-  @media (prefers-color-scheme: dark) {{
-    :root {{ --bg: #17191b; --card: #222528; --text: #e8e8e6; --muted: #a0a4a8; --line: #3a3e42; --accent: #6db3d6; --on-accent: #111; --shadow: rgba(0, 0, 0, .5); color-scheme: dark; }}
-  }}
-  html, body {{ margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }}
-  main {{ min-height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; }}
-  h1 {{ font-size: 1.15rem; font-weight: 600; margin: 0; text-align: center; }}
-  video {{ width: 100%; max-width: min(960px, calc((100vh - 120px) * 1)); max-height: calc(100vh - 120px); border-radius: 10px; background: #000; }}
-  p {{ margin: 0; color: var(--muted); font-size: .85rem; }}
-  .dl {{ display: inline-flex; align-items: center; gap: 8px; padding: 9px 18px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); color: var(--text); text-decoration: none; font-size: .9rem; font-weight: 600; }}
-  .dl:hover {{ border-color: var(--accent); color: var(--accent); }}
-  .dl:focus-visible {{ outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }}
-  .dls {{ display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }}
-</style>
-</head>
-<body>
-<main>
-  <h1>{t}</h1>
-  <video src="{base}/video.mp4" poster="{base}/poster.jpg" controls playsinline preload="metadata"></video>
-  {download}<p>{desc}</p>
-</main>
-</body>
-</html>"#
-    );
+    let html = RECIPIENT_PAGE
+        .replace("{{LANG}}", if en { "en" } else { "de" })
+        .replace("{{UMAMI}}", &crate::web::analytics::share_tag(&root))
+        .replace("{{ROOT}}", &root)
+        .replace("{{BASE}}", &base)
+        .replace("{{LIKE}}", tr("Gefällt mir", "Like"))
+        .replace("{{DATA}}", &data)
+        // Text from the link and the settings last: nothing after it is filled
+        .replace("{{BAR}}", &bar)
+        .replace("{{FOOT}}", &foot)
+        .replace("{{SUB}}", &sub)
+        .replace("{{DESC}}", &esc(&desc))
+        .replace("{{TITLE}}", &esc(&title));
     let mut res = Html(html).into_response();
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
 }
+
+/// The recipient page (design 78, as Puzzle `play.html`): dark, title at the
+/// top, toolbar with Like at the top right, the video, actions at the bottom,
+/// footer. Placeholders `{{…}}` are filled by [`share_page`].
+const RECIPIENT_PAGE: &str = r##"<!DOCTYPE html>
+<html lang="{{LANG}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#16191b">
+<link rel="icon" type="image/svg+xml" href="{{ROOT}}/favicon.svg">
+<title>{{TITLE}}</title>
+<meta property="og:type" content="video.other">
+<meta property="og:title" content="{{TITLE}}">
+<meta name="twitter:title" content="{{TITLE}}">
+<meta property="og:description" content="{{DESC}}">
+<meta property="og:url" content="{{BASE}}/">
+<meta property="og:image" content="{{BASE}}/poster.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:video" content="{{BASE}}/video.mp4">
+<meta property="og:video:secure_url" content="{{BASE}}/video.mp4">
+<meta property="og:video:type" content="video/mp4">
+<meta name="twitter:card" content="summary_large_image">
+{{UMAMI}}<style>
+* { box-sizing:border-box; }
+html, body { margin:0; background:#16191b; color:#eee; font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; color-scheme:dark; }
+body { display:flex; flex-direction:column; min-height:100vh; min-height:100dvh; }
+#title { text-align:center; padding:max(18px, env(safe-area-inset-top)) 112px 0; }
+#title h1 { margin:0; font-size:clamp(20px, 4vw, 30px); font-weight:650; }
+#title p { margin:4px 0 0; font-size:14px; color:#ccc; }
+#tools { position:absolute; right:max(14px, env(safe-area-inset-right)); top:max(14px, env(safe-area-inset-top)); display:flex; gap:8px; z-index:2; }
+#tools button { width:40px; height:40px; border-radius:50%; border:1px solid rgba(255,255,255,.3); background:rgba(20,22,24,.6); color:#fff; font-size:17px; cursor:pointer; padding:0; }
+#tools #like { width:auto; min-width:40px; padding:0 13px; border-radius:999px; display:flex; align-items:center; gap:6px; font:inherit; font-size:15px; }
+#like .h { font-size:18px; line-height:1; } #like.on .h { color:#ff5a6e; } #like .n:empty { display:none; }
+#like.pop .h { animation:pop .35s; } @keyframes pop { 50% { transform:scale(1.4); } }
+main { flex:1; display:flex; align-items:center; justify-content:center; padding:14px 16px; min-height:0; }
+video { display:block; width:100%; max-width:960px; max-height:calc(100dvh - 220px); border-radius:10px; background:transparent; }
+#bar { display:flex; gap:10px; flex-wrap:wrap; justify-content:center; padding:0 12px 10px; }
+#bar:empty { display:none; }
+#bar a { font:inherit; font-size:14px; padding:9px 16px; border-radius:999px; border:1px solid rgba(255,255,255,.3); background:rgba(20,22,24,.75); color:#fff; text-decoration:none; }
+#bar a:hover { background:rgba(60,64,68,.85); }
+#foot { margin:0; text-align:center; font-size:12px; color:#aaa; padding:0 12px max(6px, env(safe-area-inset-bottom)); }
+#foot a { color:#ccc; }
+#foot span { display:block; line-height:1.4; }
+@media (max-width:520px) { #title { padding:calc(max(14px, env(safe-area-inset-top)) + 50px) 16px 0; } }
+</style>
+</head>
+<body>
+<div id="title"><h1>{{TITLE}}</h1>{{SUB}}</div>
+<div id="tools">
+<button id="like" type="button" title="{{LIKE}}" aria-label="{{LIKE}}" aria-pressed="false"><span class="h" aria-hidden="true">♡</span><span class="n"></span></button>
+</div>
+<main><video src="{{BASE}}/video.mp4" poster="{{BASE}}/poster.jpg" controls playsinline preload="metadata"></video></main>
+<div id="bar">{{BAR}}</div>
+<p id="foot">{{FOOT}}</p>
+<script>
+"use strict";
+const V = {{DATA}};
+const like = document.getElementById("like");
+let likes = V.likes, liked = false, busy = false;
+// One like per visitor: a random id in the browser (as Puzzle)
+function visitorId() {
+  const make = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+  try { let id = localStorage.getItem("ftVisitor"); if (!id) { id = make(); localStorage.setItem("ftVisitor", id); } return id; }
+  catch (e) { return visitorId.id || (visitorId.id = make()); }
+}
+function draw() {
+  like.classList.toggle("on", liked); like.setAttribute("aria-pressed", String(liked));
+  like.querySelector(".h").textContent = liked ? "♥" : "♡";
+  like.querySelector(".n").textContent = likes ? String(likes) : "";
+  like.title = liked ? (likes === 1 ? V.liked1 : V.likedN).replace("{n}", likes) : V.like;
+  like.setAttribute("aria-label", like.title);
+}
+async function call(body) {
+  const res = await fetch(V.url, { method: body ? "POST" : "GET", cache: "no-store", headers: { "Content-Type": "application/json", "X-Visitor": visitorId() }, body: body ? JSON.stringify(body) : undefined });
+  if (!res.ok) throw new Error(res.status);
+  const d = await res.json(); likes = d.likes; liked = d.liked;
+}
+like.onclick = async () => {
+  if (busy) return;
+  busy = true;
+  const before = [likes, liked];
+  liked = !liked; likes = Math.max(0, likes + (liked ? 1 : -1)); draw();
+  if (liked) { like.classList.remove("pop"); void like.offsetWidth; like.classList.add("pop"); }
+  try { await call({ on: liked }); } catch (e) { [likes, liked] = before; }
+  busy = false; draw();
+};
+draw();
+call().then(draw, () => {});
+</script>
+</body>
+</html>"##;
 
 async fn share_video(
     State(state): State<AppState>,
@@ -1877,7 +2296,7 @@ fn plain_names(files: Vec<PathBuf>) -> Vec<(String, PathBuf)> {
 }
 
 /// Title of the share page: the link's title or, for a link without one, the
-/// name of the timelapse (as the app suggests it: "Zeitraffer – <name>").
+/// name of the timelapse (as the app suggests it: "Face-Timelapse – <name>").
 async fn page_title(share: &Share, output_dir: &std::path::Path) -> String {
     if !share.title.is_empty() {
         return share.title.clone();
@@ -1896,7 +2315,7 @@ async fn page_title(share: &Share, output_dir: &std::path::Path) -> String {
     fallback_title(name, &share.folder)
 }
 
-/// "Zeitraffer – <name>" from the name in run.json or the folder (without version).
+/// "Face-Timelapse – <name>" from the name in run.json or the folder (without version).
 fn fallback_title(person_name: Option<String>, folder: &str) -> String {
     let name = person_name.unwrap_or_else(|| {
         crate::utils::split_folder_version(folder)
@@ -1906,9 +2325,9 @@ fn fallback_title(person_name: Option<String>, folder: &str) -> String {
             .to_string()
     });
     if name.is_empty() {
-        "Zeitraffer".into()
+        "Face-Timelapse".into()
     } else {
-        clean_title(&format!("Zeitraffer – {name}"))
+        clean_title(&format!("Face-Timelapse – {name}"))
     }
 }
 
@@ -1917,7 +2336,7 @@ fn download_name(share: &Share) -> String {
     let src = if share.title.trim().is_empty() {
         if !share.metadata {
             // The folder carries the person's name (design decision 50)
-            return "Zeitraffer".into();
+            return "Face-Timelapse".into();
         }
         &share.folder
     } else {
@@ -1937,7 +2356,12 @@ fn download_name(share: &Share) -> String {
         name = name.replace("__", "_");
     }
     let name = name.trim_matches('_');
-    if name.is_empty() { "Zeitraffer" } else { name }.to_string()
+    if name.is_empty() {
+        "Face-Timelapse"
+    } else {
+        name
+    }
+    .to_string()
 }
 
 async fn share_poster(
@@ -2050,7 +2474,7 @@ fn card_html(
     } else {
         (
             "de",
-            "Hier werden Zeitraffer-Videos geteilt. Ein Video öffnet sich nur mit dem persönlichen Link, den du bekommen hast.",
+            "Hier werden Face-Timelapse-Videos geteilt. Ein Video öffnet sich nur mit dem persönlichen Link, den du bekommen hast.",
             r#"<a href="?lang=en" hreflang="en" lang="en">English</a>"#,
         )
     };
@@ -2386,6 +2810,13 @@ async fn share_unlock(
             .unwrap_or(false)
     };
     if !ok {
+        crate::web::protocol::log_with(
+            "linkPwWrong",
+            &share_item(&share),
+            Some(&share.token),
+            None,
+            false,
+        );
         let now = Utc::now().timestamp();
         FAILS.failed(ip, now);
         let ask = match FAILS.retry_after(ip, now) {
@@ -2395,6 +2826,13 @@ async fn share_unlock(
         return password_page(&root, english, ask);
     }
     FAILS.succeeded(ip);
+    crate::web::protocol::log_with(
+        "linkUnlock",
+        &share_item(&share),
+        Some(&share.token),
+        None,
+        false,
+    );
     let mut cookie = format!(
         "{UNLOCK_COOKIE}={}; Path={root}/{}; Max-Age={UNLOCK_SECONDS}; HttpOnly; SameSite=Lax",
         unlock_value(share_key(), &share.token, &hash),
@@ -2466,6 +2904,8 @@ mod tests {
             views: 0,
             last_viewed_at: None,
             view_days: BTreeMap::new(),
+            likers: Vec::new(),
+            like_days: BTreeMap::new(),
             active: true,
             off_since: None,
             password: None,
@@ -2509,6 +2949,8 @@ mod tests {
             views: 0,
             last_viewed_at: None,
             view_days: BTreeMap::new(),
+            likers: Vec::new(),
+            like_days: BTreeMap::new(),
             active: true,
             off_since: None,
             password: None,
@@ -2741,6 +3183,9 @@ mod tests {
         let now = Utc::now();
         let mut store = ShareStore {
             public_url: String::new(),
+            made_with_url: String::new(),
+            made_with_text: String::new(),
+            copyright: String::new(),
             shares: vec![share("a", None)],
         };
         let today = local_today();
@@ -2767,6 +3212,9 @@ mod tests {
     fn delete_one_share() {
         let mut store = ShareStore {
             public_url: String::new(),
+            made_with_url: String::new(),
+            made_with_text: String::new(),
+            copyright: String::new(),
             shares: vec![share("a", None), share("b", None)],
         };
         assert!(remove_share(&mut store, "a"));
@@ -2780,6 +3228,9 @@ mod tests {
         let now = Utc::now();
         let mut store = ShareStore {
             public_url: String::new(),
+            made_with_url: String::new(),
+            made_with_text: String::new(),
+            copyright: String::new(),
             shares: vec![
                 share("a", Some(now - Duration::days(1))),
                 share("b", None),
@@ -2839,13 +3290,13 @@ mod tests {
         // A link without a title shows the name of the timelapse
         assert_eq!(
             fallback_title(Some("Jane Doe".into()), "jane_doe_2026-11-12_1430"),
-            "Zeitraffer – Jane Doe"
+            "Face-Timelapse – Jane Doe"
         );
         assert_eq!(
             fallback_title(None, "jane_doe_2026-11-12_1430"),
-            "Zeitraffer – jane doe"
+            "Face-Timelapse – jane doe"
         );
-        assert_eq!(fallback_title(None, ""), "Zeitraffer");
+        assert_eq!(fallback_title(None, ""), "Face-Timelapse");
     }
 
     #[tokio::test]
@@ -2889,7 +3340,7 @@ mod tests {
             let (status, body) = call(public(), "GET", path).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
             assert!(
-                body.contains("<h1>Hier liegt kein Zeitraffer</h1>"),
+                body.contains("<h1>Hier liegt kein Face-Timelapse</h1>"),
                 "{path}"
             );
             assert!(body.contains("Öffne den ganzen Link, den du bekommen hast."));
@@ -2979,6 +3430,9 @@ mod tests {
         std::fs::write(&video, b"x").unwrap();
         let mut store = ShareStore {
             public_url: String::new(),
+            made_with_url: String::new(),
+            made_with_text: String::new(),
+            copyright: String::new(),
             shares: vec![share("a", None), share("b", None)],
         };
         assert!(remove_share(&mut store, "a"));
@@ -3019,6 +3473,62 @@ mod tests {
         assert_eq!(r.until, Some(day("2026-12-24")));
         let u: UpdateRequest = serde_json::from_str(r#"{"days":null}"#).unwrap();
         assert_eq!((u.days, u.until), (Some(None), None));
+    }
+
+    #[test]
+    fn validity_follows_zurich_summer_time() {
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        let at = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+        // Winter UTC+1, summer UTC+2; the switch days themselves
+        assert_eq!(
+            day_end(&ZONE, day("2026-11-26")),
+            at("2026-11-26T22:59:59Z")
+        );
+        assert_eq!(
+            day_end(&ZONE, day("2026-07-01")),
+            at("2026-07-01T21:59:59Z")
+        );
+        assert_eq!(
+            day_end(&ZONE, day("2026-03-28")),
+            at("2026-03-28T22:59:59Z")
+        );
+        assert_eq!(
+            day_end(&ZONE, day("2026-03-29")),
+            at("2026-03-29T21:59:59Z")
+        );
+        assert_eq!(
+            day_end(&ZONE, day("2026-10-24")),
+            at("2026-10-24T21:59:59Z")
+        );
+        assert_eq!(
+            day_end(&ZONE, day("2026-10-25")),
+            at("2026-10-25T22:59:59Z")
+        );
+        assert_eq!(
+            day_start(&ZONE, day("2026-03-29")),
+            at("2026-03-28T23:00:00Z")
+        );
+        assert_eq!(
+            day_start(&ZONE, day("2026-10-25")),
+            at("2026-10-24T22:00:00Z")
+        );
+        // 7 days from a summer day across the switch end in winter time
+        let now = at("2026-10-20T10:00:00Z");
+        assert_eq!(
+            expiry(&ZONE, Some(7), None, now).unwrap(),
+            Some(at("2026-10-27T22:59:59Z"))
+        );
+        // The page shows the Zurich day, also late in the evening
+        let mut s = share("z", Some(at("2026-11-26T22:59:59Z")));
+        assert_eq!(expiry_text(&s, false), "Gültig bis 26.11.2026");
+        assert_eq!(expiry_text(&s, true), "Valid until 26 Nov 2026");
+        // Old links (end saved as 23:59:59 UTC) keep their time, shown in Zurich
+        s.expires_at = Some(at("2026-11-26T23:59:59Z"));
+        assert_eq!(expiry_text(&s, false), "Gültig bis 27.11.2026");
+        assert_eq!(
+            not_yet_text(at("2026-12-23T23:00:00Z"), false),
+            "Dieser Link ist ab 24.12.2026 gültig."
+        );
     }
 
     #[test]
@@ -3135,7 +3645,7 @@ mod tests {
                 "Dieser Link gilt noch nicht",
                 "noch-nicht",
             ),
-            (Hint::Base, 404, "Hier liegt kein Zeitraffer", "basis"),
+            (Hint::Base, 404, "Hier liegt kein Face-Timelapse", "basis"),
         ];
         for (hint, status, title, reason) in cases {
             assert_eq!(hint.reason(), reason);
@@ -3149,7 +3659,7 @@ mod tests {
             );
             assert!(html.contains(r#"<p class="kicker">Face-Timelapse</p>"#));
             assert!(html.contains("<p class=\"h\">"));
-            assert!(html.contains("Hier werden Zeitraffer-Videos geteilt."));
+            assert!(html.contains("Hier werden Face-Timelapse-Videos geteilt."));
             assert!(html.contains(r#"<a href="?lang=en""#));
             assert!(!html.contains("<video") && !html.contains("og:"));
             // Video, poster, ZIP: the same status, no page
@@ -3235,6 +3745,9 @@ mod tests {
         let day = |s: &str| s.parse::<NaiveDate>().unwrap();
         let mut store = ShareStore {
             public_url: String::new(),
+            made_with_url: String::new(),
+            made_with_text: String::new(),
+            copyright: String::new(),
             shares: vec![share("a", None)],
         };
         // 2 views before 1.0.16 have no day
@@ -3304,7 +3817,7 @@ mod tests {
             "https://ft.example.com",
         );
         assert_eq!(l.id, "abc");
-        assert_eq!(l.title, "Zeitraffer – Anna");
+        assert_eq!(l.title, "Face-Timelapse – Anna");
         assert_eq!(
             l.url.as_deref(),
             Some("https://links.example.com/face-timelapses/abc/")
@@ -3364,6 +3877,8 @@ mod tests {
             "protected",
             "views",
             "viewDays",
+            "likes",
+            "likeDays",
             "preview",
             "open",
             "revocable",
@@ -3585,8 +4100,8 @@ mod tests {
         let dir = std::env::temp_dir();
         assert_eq!(download_name(&s), "Anna_Muster_2026-11-12_1430");
         s.metadata = false;
-        assert_eq!(download_name(&s), "Zeitraffer");
-        assert_eq!(page_title(&s, &dir).await, "Zeitraffer");
+        assert_eq!(download_name(&s), "Face-Timelapse");
+        assert_eq!(page_title(&s, &dir).await, "Face-Timelapse");
         // An own title stays
         s.title = "Sommer 2026".into();
         assert_eq!(download_name(&s), "Sommer_2026");
@@ -3625,5 +4140,89 @@ mod tests {
             esc("<a href=\"x\">&'"),
             "&lt;a href=&quot;x&quot;&gt;&amp;&#39;"
         );
+    }
+
+    #[test]
+    fn like_visitor_and_hash() {
+        assert!(valid_visitor("0123456789abcdef0123456789abcdef"));
+        assert!(valid_visitor("abc_DEF-"));
+        assert!(!valid_visitor("short"));
+        assert!(!valid_visitor(&"a".repeat(65)));
+        assert!(!valid_visitor("abc def ghi"));
+        assert!(!valid_visitor("abc/def/ghi"));
+        let h = liker("tok", "visitor1");
+        assert_eq!(h.len(), 16);
+        assert!(h.bytes().all(|b| b.is_ascii_hexdigit()));
+        // Same visitor, other link: another hash; no id in it
+        assert_ne!(h, liker("tok2", "visitor1"));
+        assert_eq!(h, liker("tok", "visitor1"));
+        assert!(!h.contains("visitor1"));
+    }
+
+    #[test]
+    fn like_set_and_take_back() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+        let mut s = share("abc", None);
+        assert!(set_like(&mut s, "h1", true, today));
+        assert!(!set_like(&mut s, "h1", true, today), "once per visitor");
+        assert!(set_like(&mut s, "h2", true, today));
+        assert_eq!(s.likers.len(), 2);
+        assert!(set_like(&mut s, "h1", false, today));
+        assert!(!set_like(&mut s, "h1", false, today));
+        assert_eq!(s.likers, vec!["h2".to_string()]);
+        // Taking back does not subtract from the day
+        assert_eq!(s.like_days.get(&today), Some(&2));
+        let old = today - Duration::days(400);
+        s.like_days.insert(old, 5);
+        assert!(set_like(&mut s, "h3", true, today));
+        assert!(!s.like_days.contains_key(&old));
+        // At the cap no new like
+        s.likers = (0..LIKES_MAX).map(|i| i.to_string()).collect();
+        assert!(!set_like(&mut s, "new", true, today));
+        assert_eq!(s.likers.len(), LIKES_MAX);
+    }
+
+    #[test]
+    fn likes_in_api_without_hashes() {
+        let today = local_today();
+        let mut s = share("abc", None);
+        set_like(&mut s, "deadbeefdeadbeef", true, today);
+        let l = listed(&s, None, "", "https://ft.example.com");
+        assert_eq!(l.likes, 1);
+        assert_eq!(
+            l.like_days,
+            vec![LikeDay {
+                date: today,
+                likes: 1
+            }]
+        );
+        let json = serde_json::to_string(&l).unwrap();
+        assert!(!json.contains("deadbeef"));
+        let i = info(s, "");
+        assert_eq!(i.likes, 1);
+        let json = serde_json::to_string(&i).unwrap();
+        assert!(!json.contains("deadbeef"));
+        assert!(!json.contains("likers"));
+        // Old share files without likes still load
+        let old: Share = serde_json::from_str(
+            r#"{"token":"t","folder":"f","created_at":"2026-01-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+        assert!(old.likers.is_empty() && old.like_days.is_empty());
+    }
+
+    #[test]
+    fn made_with_values() {
+        assert_eq!(made_with_url("").unwrap(), "");
+        assert_eq!(
+            made_with_url(" example.com ").unwrap(),
+            "https://example.com"
+        );
+        assert_eq!(made_with_url("http://x.org/a").unwrap(), "http://x.org/a");
+        assert!(made_with_url("javascript://alert(1)").is_err());
+        assert!(made_with_url("https://a b").is_err());
+        assert!(made_with_url("https://a\"b").is_err());
+        assert_eq!(made_with_text("  Eigenes  ").unwrap(), "Eigenes");
+        assert!(made_with_text(&"x".repeat(81)).is_err());
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "immich-face-timelapse"
-version = "1.0.26"
+version = "1.0.28"
 edition = "2021"
 description = "Face-Timelapse: create face timelapses from Immich using face recognition and alignment"
 license = "MIT"
@@ -45,6 +45,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Utilities
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
 directories = "5"
 bytes = "1"
 tokio-util = "0.7"

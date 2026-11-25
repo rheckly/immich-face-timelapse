@@ -128,6 +128,7 @@ pub async fn upload_music_track(
         let _ = tokio::fs::remove_file(&temp).await;
         return Err(write_err(e));
     }
+    crate::web::protocol::log("musicAdd", &filename);
 
     tracing::info!("Uploaded music track {} ({} bytes)", filename, body.len());
     let duration_secs = probe_duration(&target).await.ok();

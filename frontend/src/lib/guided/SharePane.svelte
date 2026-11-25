@@ -6,6 +6,7 @@
   import { shares, sharesOf, createShare, updateShare, setShareDownload, setShareActive, offPrefix, revokeShare, setPublicUrl, VALIDITY_DEFAULT, validityBody, TITLE_MAX, formatDate, copyText, todayIso, fromDay, endDay, spanOk, pendingPrefix, passwordOk, PASSWORD_MAX } from './shares.svelte.js';
   import ValiditySelect from './ValiditySelect.svelte';
   import PasswordSwitch from './PasswordSwitch.svelte';
+  import QrSection from './QrSection.svelte';
 
   let { folderName, defaultTitle = '' } = $props();
 
@@ -148,6 +149,7 @@
         <div class="btnRow">
           <a class="btn" href={s.url} target="_blank" rel="noopener">{t('share.open')}</a>
         </div>
+        <QrSection url={s.url} name={s.title || defaultTitle || 'Face-Timelapse'} off={!!s.expired || s.active === false} />
       {:else}
         <p class="muted small">{t('share.noUrlLink')}</p>
       {/if}
@@ -156,6 +158,7 @@
         <input type="checkbox" class="sw" role="switch" checked={s.active !== false} disabled={busy} onchange={(e) => toggleActive(s, e.currentTarget.checked)} />
       </label>
       {#if s.active === false}<p class="muted small">{t('share.offHint')}</p>{/if}
+      <div class="swRow"><span>{t('share.likesLabel')}</span><span class="muted">{t('share.likesValue', { n: s.likes ?? 0 })}</span></div>
       <PasswordSwitch share={s} disabled={busy} {run} />
       <label class="swRow">
         <span>{t('share.download')}</span>

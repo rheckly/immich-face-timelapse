@@ -14,18 +14,22 @@
     onopen,
     children,
   } = $props();
+  // "3. Format" → round number + name (design 81, as Puzzle)
+  let parts = $derived(/^(\d+)\. (.*)$/.exec(title ?? ''));
 </script>
+
+{#snippet head()}{#if parts}<span class="num" aria-hidden="true">{parts[1]}</span><span class="sr">{parts[1]}. </span>{parts[2]}{:else}{title}{/if}{/snippet}
 
 <section class="box" class:closed={toggle && closed} class:locked>
   <div class="boxHead">
     {#if toggle}
       <h2 class="boxTitle">
         <button type="button" class="boxToggle" aria-expanded={!closed} onclick={ontoggle}>
-          <span>{title}{#if done && !locked}<span class="tick" aria-hidden="true">✓</span>{/if}</span><span class="boxArrow">▾</span>
+          <span>{@render head()}{#if done && !locked}<span class="tick" aria-hidden="true">✓</span>{/if}</span><span class="boxArrow">▾</span>
         </button>
       </h2>
     {:else}
-      <h2 class="boxTitle fixed">{title}{#if done && !locked}<span class="tick" aria-hidden="true">✓</span>{/if}</h2>
+      <h2 class="boxTitle fixed">{@render head()}{#if done && !locked}<span class="tick" aria-hidden="true">✓</span>{/if}</h2>
     {/if}
     {#if onopen}
       <button

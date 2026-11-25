@@ -164,6 +164,7 @@ pub async fn start_processing(
     // Create cancellation token
     let (job_id, cancel_token) = state.create_cancel_token().await;
 
+    crate::web::protocol::log("runStart", request.person_name.as_deref().unwrap_or(""));
     tracing::info!(
         "Starting processing for person {} (date range: {:?} - {:?})",
         request.person_id,
@@ -200,6 +201,8 @@ pub async fn cancel_processing(State(state): State<AppState>) -> Json<StartRespo
     let cancelled = state.request_cancel().await;
 
     if cancelled {
+        let name = state.progress.read().await.person_name.clone();
+        crate::web::protocol::log("runCancel", name.as_deref().unwrap_or(""));
         // The job will update its own status when it detects cancellation
         Json(StartResponse {
             success: true,

@@ -202,6 +202,31 @@ impl Auth {
         self.family.session_user(headers, t)
     }
 
+    /// Display name of a signed-in user: `LOGIN_NAME` for the own user,
+    /// otherwise the user name (signed in by another service of the family).
+    fn display_name(&self, user: &str) -> String {
+        match &self.login {
+            Some(login) if login.user == user => {
+                login.name.clone().unwrap_or_else(|| user.to_string())
+            }
+            _ => user.to_string(),
+        }
+    }
+
+    /// Who acts in this request, for the protocol: Smart Albums through the
+    /// shares API, otherwise the signed-in name (empty when the login is off).
+    fn actor(&self, path: &str, headers: &HeaderMap) -> crate::web::protocol::Actor {
+        use crate::web::protocol::Actor;
+        if path.starts_with("/api/internal/") {
+            return Actor::new("smart", "Smart Albums");
+        }
+        match self.session_user(headers) {
+            Some(user) => Actor::new("admin", self.display_name(&user)),
+            None if self.login.is_none() => Actor::new("admin", ""),
+            None => Actor::system(),
+        }
+    }
+
     /// Whether the request carries a valid session (always true when off).
     fn signed_in(&self, headers: &HeaderMap) -> bool {
         self.login.is_none() || self.session_user(headers).is_some()
@@ -399,7 +424,8 @@ fn is_public(path: &str) -> bool {
 pub async fn require_login(State(auth): State<Arc<Auth>>, req: Request, next: Next) -> Response {
     let path = req.uri().path();
     if !auth.enabled() || is_public(path) || auth.signed_in(req.headers()) {
-        return next.run(req).await;
+        let actor = auth.actor(path, req.headers());
+        return crate::web::protocol::with_actor(actor, next.run(req)).await;
     }
     if path.starts_with("/api/") || path == "/api" {
         return (
@@ -492,6 +518,7 @@ pub async fn login(State(auth): State<Arc<Auth>>, req: Request) -> Response {
     let at = now() as i64;
     if let Some(secs) = off_thread(&auth, move |a| a.blocked(ip, at)).await {
         tracing::warn!("Login blocked for {} ({} s)", ip, secs);
+        log_login("loginFailBlock", body.username.trim(), &ip);
         return too_many(secs);
     }
     if !login.check(body.username.trim(), &body.password) {
@@ -503,8 +530,10 @@ pub async fn login(State(auth): State<Arc<Auth>>, req: Request) -> Response {
         .await;
         if let Some(secs) = blocked {
             tracing::warn!("Login locked for {} after {} failures", ip, LOCK_FAILS);
+            log_login("loginFailBlock", body.username.trim(), &ip);
             return too_many(secs);
         }
+        log_login("loginFail", body.username.trim(), &ip);
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "wrong" })),
@@ -513,6 +542,11 @@ pub async fn login(State(auth): State<Arc<Auth>>, req: Request) -> Response {
     }
     off_thread(&auth, move |a| a.clear_fails(ip, at)).await;
     tracing::info!("Login of '{}' from {}", login.user, ip);
+    crate::web::protocol::with_actor(
+        crate::web::protocol::Actor::new("admin", auth.display_name(&login.user)),
+        async { crate::web::protocol::log("login", "") },
+    )
+    .await;
 
     let lifetime = if body.remember {
         REMEMBER_SECS
@@ -540,6 +574,13 @@ pub async fn login(State(auth): State<Arc<Auth>>, req: Request) -> Response {
         res = set_cookie(res, &auth.family.header(&value, &host, https, max_age));
     }
     res
+}
+
+/// Protocol entry for a failed sign-in: who is unknown, so the name tried
+/// and the address go into the values (as Puzzle).
+fn log_login(what: &str, tried: &str, ip: &IpAddr) {
+    let vars = serde_json::json!({ "user": tried.chars().take(80).collect::<String>(), "ip": ip.to_string() });
+    crate::web::protocol::log_with(what, "", None, Some(vars), false);
 }
 
 /// `Host` of the request (for the domain of the family cookie).
@@ -578,6 +619,11 @@ fn set_cookie(mut res: Response, cookie: &str) -> Response {
 /// `POST /api/auth/logout`: delete the cookie, and the family cookie (signed
 /// out of all services of the family).
 pub async fn logout(State(auth): State<Arc<Auth>>, headers: HeaderMap) -> Response {
+    if let Some(user) = auth.session_user(&headers) {
+        let actor = crate::web::protocol::Actor::new("admin", auth.display_name(&user));
+        crate::web::protocol::with_actor(actor, async { crate::web::protocol::log("logout", "") })
+            .await;
+    }
     let https = is_https(&headers);
     let mut cookie = format!(
         "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",

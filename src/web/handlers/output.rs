@@ -217,6 +217,13 @@ pub async fn cleanup_all_output(
         }
 
         tracing::info!("Cleaned up {} output folders", deleted_count);
+        crate::web::protocol::log_with(
+            "folderDeleteAll",
+            "",
+            None,
+            Some(serde_json::json!({ "n": deleted_count })),
+            false,
+        );
 
         Ok(Json(StartResponse {
             success: true,
@@ -269,6 +276,7 @@ pub async fn cleanup_output_folder(
     })?;
 
     tracing::info!("Cleaned up output folder: {}", folder_name);
+    crate::web::protocol::log("folderDelete", &folder_name);
 
     Ok(Json(StartResponse {
         success: true,
@@ -667,6 +675,8 @@ pub async fn compile_folder_video(
         *progress = new_progress.clone();
         let _ = state.progress_tx.send(new_progress);
     }
+
+    crate::web::protocol::log("videoMake", &folder_name);
 
     // Create cancellation token
     let (job_id, cancel_token) = state.create_cancel_token().await;

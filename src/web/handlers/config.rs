@@ -436,6 +436,8 @@ pub async fn update_config(
     let save_result =
         tokio::task::spawn_blocking(move || config_snapshot.save_to_file(CONFIG_PATH)).await;
 
+    // Saving happens on every change: one entry per 10 minutes
+    crate::web::protocol::log_with("settingsEdit", "", Some("config"), None, true);
     match save_result {
         Ok(Ok(())) => tracing::info!("Configuration updated and persisted to {}", CONFIG_PATH),
         Ok(Err(e)) => tracing::warn!("Failed to persist config to file: {}", e),

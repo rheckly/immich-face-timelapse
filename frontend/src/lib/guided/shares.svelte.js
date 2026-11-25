@@ -5,7 +5,7 @@
 import { API } from '../constants.js';
 import { i18n } from './i18n.svelte.js';
 
-export const shares = $state({ loaded: false, error: '', public_url: '', default_url: '', own_url: false, share_port: 5001, list: [] });
+export const shares = $state({ loaded: false, error: '', public_url: '', default_url: '', own_url: false, share_port: 5001, made_with_url: '', made_with_text: '', list: [] });
 
 async function call(url, method = 'GET', body) {
   const res = await fetch(url, {
@@ -24,6 +24,8 @@ export async function loadShares() {
     shares.default_url = data.default_url ?? '';
     shares.own_url = !!data.own_url;
     shares.share_port = data.share_port;
+    shares.made_with_url = data.made_with_url ?? '';
+    shares.made_with_text = data.made_with_text ?? '';
     shares.list = data.shares;
     shares.error = '';
   } catch (e) {
@@ -91,6 +93,13 @@ export async function deleteExpiredShares() {
   return data.removed;
 }
 
+/** "Erstellt mit" on the recipient page (design 78): address and own link text. */
+export async function setMadeWith(url, text) {
+  const data = await call(`${API.shares}/settings`, 'PUT', { made_with_url: url, made_with_text: text });
+  shares.made_with_url = data.made_with_url ?? '';
+  shares.made_with_text = data.made_with_text ?? '';
+}
+
 export async function setPublicUrl(url) {
   const data = await call(`${API.shares}/settings`, 'PUT', { public_url: url });
   shares.public_url = data.public_url;
@@ -114,10 +123,13 @@ export function validityLabel(choice, t) {
   return t('valid.days', { n: Number(choice) });
 }
 
-/** Today as YYYY-MM-DD in the browser (earliest day for "bis Datum…"). */
+/** All link days are Zurich days ("Gültig bis TT.MM." = until 23:59:59 Zurich time). */
+export const ZONE = 'Europe/Zurich';
+const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: ZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/** Today as YYYY-MM-DD in Zurich (earliest day for "bis Datum…"). */
 export function todayIso() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return isoDay(new Date());
 }
 
 /** Body fields for a choice; `null` while "bis Datum…" has no day yet. */
@@ -126,7 +138,10 @@ export function validityBody(choice, date) {
   return { days: choice === 'null' ? null : Number(choice) };
 }
 
-const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+/** Day of a moment as YYYY-MM-DD in Zurich. */
+function isoDay(d) {
+  return dayFmt.format(d);
+}
 
 /** Not valid yet: its start day ("Gültig ab", design decision 39) has not come. */
 export const isPending = (s) => !!s.valid_from && new Date(s.valid_from).getTime() > Date.now();
@@ -138,9 +153,9 @@ export const fromDay = (s) => (isPending(s) ? isoDay(new Date(s.valid_from)) : t
 export function endDay(choice, date) {
   if (choice === 'date') return date || null;
   if (choice === 'null') return null;
-  const d = new Date();
-  d.setDate(d.getDate() + Number(choice));
-  return isoDay(d);
+  const d = new Date(todayIso() + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + Number(choice));
+  return d.toISOString().slice(0, 10);
 }
 
 /** Last valid day of an existing link; `null` = unlimited. */
@@ -153,7 +168,7 @@ export const spanOk = (from, end) => !from || !end || end >= from;
 export const pendingPrefix = (s, t) => (isPending(s) ? `${t('valid.fromStatus', { date: formatDate(s.valid_from) })} · ` : '');
 
 export function formatDate(iso) {
-  return new Date(iso).toLocaleDateString(i18n.lang === 'de' ? 'de-CH' : 'en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  return new Date(iso).toLocaleDateString(i18n.lang === 'de' ? 'de-CH' : 'en-GB', { timeZone: ZONE, day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
 export async function copyText(text) {

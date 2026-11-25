@@ -21,6 +21,7 @@ mod people;
 mod preview;
 mod processing;
 mod sources;
+mod standard;
 mod titles;
 mod ws;
 
@@ -53,6 +54,7 @@ use people::{get_people, get_person_asset_count, get_person_thumbnail};
 use preview::{preview, preview_samples};
 use processing::{cancel_processing, get_progress, start_processing};
 use sources::{get_co_counts, get_recipients};
+use standard::{get_standard, put_standard};
 use titles::{
     get_album_assets, get_asset_thumbnail, get_fonts, get_title_image, get_title_images,
     preview_title, search_assets, upload_title_image, MAX_IMAGE_BYTES,
@@ -83,6 +85,7 @@ pub fn create_router(state: AppState) -> Router {
         .parent()
         .unwrap_or(std::path::Path::new("."));
     let auth = auth::Auth::from_env(config_dir);
+    crate::web::protocol::init(config_dir);
     let register = crate::web::family::Register::from_env();
     tracing::info!(
         "Family: {} ({} services), family login {}",
@@ -165,6 +168,8 @@ pub fn create_router_with_family(
         .route("/api/config", get(get_config))
         .route("/api/config", put(update_config))
         .route("/api/config/defaults", get(get_config_defaults))
+        .route("/api/standard", get(get_standard).put(put_standard))
+        .route("/api/protocol", get(crate::web::protocol::get_protocol))
         .route("/api/music", get(list_music_tracks))
         .route(
             "/api/music/{filename}",

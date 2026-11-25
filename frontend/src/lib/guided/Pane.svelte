@@ -1,13 +1,15 @@
 <script>
   import { t } from './i18n.svelte.js';
   // One panel column: title with close button, scrollable body, sticky row
-  // with "previous / next step" and Done at the bottom (Mosaik pattern).
+  // with Done at the bottom (Mosaik pattern). Step panels get the step row of
+  // Puzzle: ‹ Previous | Next › | As default | Done, the buttons share the
+  // width; on the phone only « and ».
   let {
     title,
     level = 1, // 1 = pane, 2 = pane2, 3 = right
     offLeft = false,
     wide = false,
-    nav = [], // [{ label, onclick }]
+    steps = null, // { prev, next, std }: prev/next { label, onclick, disabled } or null, std { onclick } or null
     onclose,
     children,
   } = $props();
@@ -20,10 +22,22 @@
   </div>
   <div class="panel">
     {@render children()}
-    <div class="btnRow doneRow">
-      {#each nav as n (n.label)}
-        <button type="button" title={t('pane.goTo', { label: n.label })} onclick={n.onclick}>{n.label}</button>
-      {/each}
+    <div class="btnRow doneRow" class:stepRow={steps}>
+      {#if steps}
+        {#each [['prev', steps.prev], ['next', steps.next]] as [kind, s] (kind)}
+          {#if s}
+            {@const label = t(kind === 'prev' ? 'pane.prevT' : 'pane.nextT', { step: s.label })}
+            <button type="button" class={kind === 'prev' ? 'stepPrev' : 'stepNext'} title={label} aria-label={label} disabled={s.disabled} onclick={s.onclick}>
+              <span class="lg">{kind === 'prev' ? '‹ ' + t('pane.prev') : t('pane.next') + ' ›'}</span><span class="sm" aria-hidden="true">{kind === 'prev' ? '«' : '»'}</span>
+            </button>
+          {:else}
+            <button type="button" class="{kind === 'prev' ? 'stepPrev' : 'stepNext'} invisible" tabindex="-1" aria-hidden="true"></button>
+          {/if}
+        {/each}
+        {#if steps.std}
+          <button type="button" title={t('pane.stdT')} onclick={steps.std.onclick}>{t('pane.std')}</button>
+        {/if}
+      {/if}
       <button type="button" onclick={onclose}>{t('common.done')}</button>
     </div>
   </div>

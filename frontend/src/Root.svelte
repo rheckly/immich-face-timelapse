@@ -34,12 +34,8 @@
 {:else}
   <nav class="view-switch" aria-label="View">
     <VersionBadge />
-    <span class="label">View</span>
-    <div class="seg">
-      <button type="button" class="on" aria-pressed="true">Classic</button>
-      <button type="button" aria-pressed="false" onclick={() => setView('guided')}>Guided</button>
-    </div>
-    <ProfileButton settings={false} />
+    <!-- Guided or classic lives in the profile menu, as in Reels -->
+    <ProfileButton settings={false} view="classic" onview={setView} />
   </nav>
   <App />
 {/if}
@@ -55,32 +51,5 @@
     padding: 0.75rem 2rem 0;
     font-size: 0.8rem;
     color: #888;
-  }
-
-  .view-switch .label {
-    margin-left: auto;
-  }
-
-  .seg {
-    display: flex;
-    border: 1px solid #333;
-    border-radius: 6px;
-    overflow: hidden;
-  }
-
-  .seg button {
-    padding: 0.3rem 0.8rem;
-    border: 0;
-    background: #1a1a1a;
-    color: #e0e0e0;
-    font: inherit;
-    cursor: pointer;
-  }
-
-  .seg button.on {
-    background: #4f46e5;
-    color: #fff;
-    font-weight: 600;
-    cursor: default;
   }
 </style>

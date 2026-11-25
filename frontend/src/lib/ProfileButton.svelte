@@ -11,7 +11,10 @@
   // Appearance and language are segment rows: the active choice is filled
   // (aria-pressed), a click works at once and the menu stays open. Without an
   // own theme choice the system counts and no appearance is marked.
-  // settings={false} (classic view): only with login, without the two rows.
+  // settings={false} (classic view): without the appearance and language rows.
+  // view/onview: the row "View" (Guided | Classic) after the language, as in
+  // Reels: a legacy choice that will go, so it sits here and not among the
+  // steps. A click switches and closes the menu. It shows in both views.
   import { onMount } from 'svelte';
   import { getSession, logout } from './auth.js';
   import { t, i18n, setLang } from './guided/i18n.svelte.js';
@@ -19,7 +22,9 @@
   import de from './guided/texts.de.js';
   import en from './guided/texts.en.js';
 
-  let { settings = true } = $props();
+  let { settings = true, view = null, onview = null } = $props();
+
+  const VIEWS = ['guided', 'classic'];
 
   const LETTER = 'F';
   const SERVICE = 'Face-Timelapse';
@@ -55,7 +60,7 @@
   let name = $derived(session?.name || session?.user || '');
   let letters = $derived(signedIn ? initials(session.name, session.user) : LETTER);
   let what = $derived(t(signedIn ? 'profile.menu' : 'profile.settings', { name }));
-  let shown = $derived(settings || signedIn);
+  let shown = $derived(settings || signedIn || !!onview);
 
   const items = () => Array.from(menu?.querySelectorAll('button') ?? []);
 
@@ -171,8 +176,25 @@
             </div>
           </div>
         {/if}
+        {#if onview}
+          <div class="row">
+            <span class="label" id="pmView">{t('view.title')}</span>
+            <div class="seg" role="group" aria-labelledby="pmView">
+              {#each VIEWS as v (v)}
+                <button
+                  type="button"
+                  aria-pressed={view === v}
+                  onclick={() => {
+                    close();
+                    if (view !== v) onview(v);
+                  }}>{t('view.' + v)}</button
+                >
+              {/each}
+            </div>
+          </div>
+        {/if}
         {#if signedIn}
-          {#if settings}<div class="line"></div>{/if}
+          {#if settings || onview}<div class="line"></div>{/if}
           <button type="button" class="item" onclick={logout}>
             <svg viewBox="0 0 24 24" aria-hidden="true"
               ><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="M16 17l5-5-5-5" /><path d="M21 12H9" /></svg

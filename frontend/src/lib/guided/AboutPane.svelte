@@ -17,7 +17,29 @@
   let info = $state(null);
   let failed = $state(false);
 
+  // Decision 65: every enabled family service with version and status, in the
+  // order of the register. Without a register only Immich is shown.
+  const DOT = { ok: 'connected', down: '', unknown: 'unknown' };
+  const LABEL = { ok: 'about.svcOk', down: 'about.svcDown', unknown: 'about.svcUnknown' };
+  let services = $state([]);
+  let own = $state(null);
+
+  async function loadFamily(again) {
+    try {
+      const res = await fetch('/api/family');
+      if (!res.ok) return;
+      const data = await res.json();
+      services = Array.isArray(data?.services) ? data.services : [];
+      own = data?.self ?? null;
+      // A /health call is still running: load once more after 2 s
+      if (data?.versionsPending && again) setTimeout(() => loadFamily(false), 2000);
+    } catch {
+      /* keep what is shown */
+    }
+  }
+
   onMount(async () => {
+    loadFamily(true);
     try {
       const res = await fetch(API.version);
       if (!res.ok) throw new Error(String(res.status));
@@ -62,6 +84,13 @@
     </td></tr>
     {#if immich.version}<tr><th>{t('about.version')}</th><td>{immich.version.replace(/^v/, '')}</td></tr>{/if}
     {#if immich.error}<tr><th></th><td class="err">{immich.error}</td></tr>{/if}
+    {#each services as s (s.id)}
+      {@const st = s.id === own || s.status === 'ok' ? 'ok' : s.status === 'down' ? 'down' : 'unknown'}
+      <tr><th>{s.name}{#if s.id === own} <span class="muted">{t('about.thisApp')}</span>{/if}</th><td>
+        <span class="immichDot {DOT[st]}" title={t(LABEL[st])}></span>
+        {s.version ? s.version.replace(/^v/, '') : t(LABEL[st])}
+      </td></tr>
+    {/each}
   </tbody>
 </table>
 {#if immich.status === 'error'}
@@ -86,11 +115,16 @@
   {t('about.copyright')}
 </p>
 
-<div class="paneSection sectionHead">
-  <h3>{t('changelog.button')}</h3>
-  <button type="button" class="settingOpen" class:on={changelogOpen} title={t('common.openRight')} aria-label={t('changelog.title')} onclick={onchangelog}>&gt;</button>
+<!-- O2: box "Changelog", the whole box opens it (BOX_SELECTOR in GuidedApp) -->
+<div class="settingRows paneSection">
+  <div class="settingRow" class:on={changelogOpen}>
+    <div class="settingText">
+      <strong>{t('changelog.title')}</strong>
+      {t('changelog.sum', { changes: changeCount, versions: CHANGELOG.length })}
+    </div>
+    <button type="button" class="settingOpen" class:on={changelogOpen} title={t('common.openRight')} aria-label={t('changelog.title')} onclick={onchangelog}>&gt;</button>
+  </div>
 </div>
-<p class="muted">{t('changelog.sum', { changes: changeCount, versions: CHANGELOG.length })}</p>
 
 <style>
   .immichDot {
@@ -104,4 +138,5 @@
   }
   .immichDot.connected { background: #22c55e; }
   .immichDot.checking { background: #f59e0b; }
+  .immichDot.unknown { background: #9ca3af; }
 </style>

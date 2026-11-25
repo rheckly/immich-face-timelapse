@@ -171,6 +171,13 @@
 .guided .boxTitle.fixed { padding: 2px 0; font-weight: 600; }
 /* Step done (Mosaik decision 10, as in Reels) */
 .guided .boxTitle .tick { margin-left: 6px; color: var(--ok); }
+/* Round step number (design 81, as Puzzle) */
+.guided .boxTitle .num { display: inline-grid; place-items: center; width: 20px; height: 20px; margin-right: 6px; border-radius: 50%; background: var(--bg); border: 1px solid var(--line); font-size: 12px; font-weight: 600; vertical-align: 1px; }
+.guided .boxTitle .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* Box "About" (decision 75): dot in the status colour */
+.guided .statusDot { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; vertical-align: middle; background: var(--err); }
+.guided .statusDot.connected { background: var(--ok); }
+.guided .statusDot.checking { background: var(--muted); }
 .guided .boxToggle {
   display: flex;
   width: 100%;
@@ -246,6 +253,32 @@
   padding: 10px 14px 0;
   background: var(--card);
   border-top: 1px solid var(--line);
+}
+/* Step row as Puzzle 0.1.23: ‹ Previous | Next › | As default | Done, the buttons share the width.
+   Phone: only « and », the missing button at the first or last step stays as a gap */
+.guided .stepRow { flex-wrap: nowrap; }
+.guided .stepRow > button { flex: 1 1 0; min-width: 0; margin: 0; padding-left: 6px; padding-right: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.guided .stepRow .sm { display: none; }
+.guided .stepRow > .invisible { visibility: hidden; }
+@media (max-width: 860px) {
+  .guided .stepRow > .stepPrev, .guided .stepRow > .stepNext { flex: 0 0 52px; font-size: 20px; line-height: 1; }
+  .guided .stepRow .lg { display: none; }
+  .guided .stepRow .sm { display: inline; }
+}
+/* Phone: Next comes from the right, Previous from the left (as Puzzle); the old panel slides away as a copy */
+@keyframes pzInR { from { transform: translateX(100%); } }
+@keyframes pzInL { from { transform: translateX(-30%); opacity: 0.6; } }
+@keyframes pzOutR { to { transform: translateX(100%); } }
+@keyframes pzOutL { to { transform: translateX(-30%); opacity: 0; } }
+@media (max-width: 860px) {
+  .guided aside.pane.pzIn { animation: pzInR 0.25s ease-out; }
+  .guided aside.pane.pzIn.fromL { animation-name: pzInL; }
+}
+.guided aside.pane.pzLeave { position: fixed; inset: 0; z-index: 39; pointer-events: none; animation: pzOutL 0.25s ease-in forwards; }
+.guided aside.pane.pzLeave.toR { z-index: 43; animation-name: pzOutR; }
+@media (prefers-reduced-motion: reduce) {
+  .guided aside.pane.pzIn { animation: none; }
+  .guided aside.pane.pzLeave { display: none; }
 }
 .guided .paneSection { margin: 18px 0 8px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 15px; }
 .guided .aboutTable { border-collapse: collapse; font-size: 14px; }
@@ -426,7 +459,6 @@
 .guided .aboutName { margin: 0; font-size: 16px; font-weight: bold; color: var(--text); }
 
 /* Family switcher (Mosaik decision 21): question in the first box, panel "Other services" */
-.guided .familyAsk { margin: 0 0 10px; font-weight: 600; }
 .guided .familyBtn.on { border-color: var(--accent); }
 .guided .famIntro { margin: 0 0 10px; }
 .guided .famRow { display: flex; gap: 10px; align-items: center; padding: 8px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 6px; color: inherit; text-decoration: none; }
@@ -440,3 +472,63 @@
 .guided .famSub { display: block; color: var(--muted); font-size: 13px; }
 .guided .famHere { flex: none; color: var(--muted); font-size: 12px; }
 .guided .famGo { color: var(--muted); font-size: 18px; }
+
+/* Start page (as Puzzle P28): while no panel is open; on the phone above the process */
+.guided aside.pane.welcomePane .panel { padding-bottom: 14px; }
+.guided aside.pane.welcomePane { width: min(100%, 680px); }  /* 680 px as Puzzle (design 81): five tiles in one row */
+.guided .welcomeTop { margin-bottom: 14px; }
+.guided .hmHero { display: flex; align-items: center; gap: 18px; margin: 6px 0 4px; }
+.guided .hmHero img { width: 64px; height: 64px; flex: none; }
+.guided .hmHero h3 { margin: 0; font-size: 22px; letter-spacing: 0.06em; text-transform: uppercase; }
+.guided .hmHero p { margin: 4px 0 0; max-width: 62ch; }
+.guided .welcomeBody h4 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 24px 0 10px; }
+.guided .hmSteps { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.guided .hmStep { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: flex; gap: 12px; }
+.guided .hmStep p { margin: 2px 0 0; font-size: 14px; }
+.guided .hmStep .n { flex: none; width: 28px; height: 28px; border-radius: 50%; background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); display: grid; place-items: center; font-weight: 700; }
+/* Five tiles in one row, also on the phone (design 81, as Puzzle) */
+.guided .hmTiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.guided button.hmTile { margin: 0; display: flex; flex-direction: column; align-items: flex-start; text-align: left; padding: 10px 12px; border-radius: 8px; height: auto; }
+.guided button.hmTile:hover { border-color: var(--accent); }
+.guided .hmTile .v { font-size: 22px; font-weight: 700; }
+.guided .hmTile .l { max-width: 100%; color: var(--muted); font-size: 13px; hyphens: auto; overflow-wrap: break-word; }  /* hyphen at the line end (design 83); needs lang on <html> */
+@media (max-width: 520px) { .guided .hmTiles { gap: 6px; } .guided button.hmTile { padding: 8px; } .guided .hmTile .v { font-size: 18px; } .guided .hmTile .l { font-size: 12px; } }
+.guided ul.hmLog { list-style: none; margin: 0; padding: 0; }
+.guided ul.hmLog li { padding: 6px 0; border-bottom: 1px solid var(--line); display: flex; gap: 12px; }
+.guided ul.hmLog .t { color: var(--muted); flex: none; min-width: 130px; font-size: 14px; }
+/* Rows open their timelapse or link (decision 68, B4), as Puzzle */
+.guided ul.hmLog li.hmOpen { padding: 0; }
+.guided ul.hmLog .hmOpen button { display: flex; gap: 12px; width: 100%; margin: 0; padding: 6px 4px; height: auto; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+@media (hover: hover) { .guided ul.hmLog .hmOpen button:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); } }
+.guided .hmFoot { margin-top: 20px; }
+.guided .hmStart { margin: 10px 0 0; width: 100%; height: auto; text-align: left; font: inherit; color: inherit; background: color-mix(in srgb, var(--accent) 8%, transparent); border-color: var(--accent); cursor: pointer; }
+.guided .hmStart:hover { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.guided .hmStart .n { background: var(--accent); color: #fff; }
+
+/* Protocol (as Puzzle P30) */
+.guided .logWrap { overflow-x: auto; }
+.guided .logTab td { vertical-align: top; }
+.guided .logTab td:first-child { color: var(--muted); }
+.guided .logTab td:nth-child(3) { white-space: normal; }
+.guided .logTab .logItem { color: var(--muted); }
+
+/* Step choice in step 1 and in the settings (as Puzzle .mkStepPick) */
+.guided .stepPick { display: flex; flex-direction: column; gap: 6px; margin: 0 0 12px; }
+.guided .stepPick label.check { align-items: flex-start; margin: 0; cursor: pointer; }
+.guided .stepPick label.check input { margin-top: 3px; flex: none; }
+.guided .stepPick label.must { cursor: default; color: var(--muted); }
+.guided .stepPick span { display: flex; flex-direction: column; }
+.guided .stepPick small { color: var(--muted); font-size: 12px; }
+/* A step without a tick in step 1: it keeps the standard */
+.guided .stdTag { display: inline-block; margin: 0 0 4px; padding: 0 6px; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; color: var(--muted); }
+.guided dl.stdFacts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0 12px; font-size: 14px; }
+.guided dl.stdFacts dt { color: var(--muted); }
+.guided dl.stdFacts dd { margin: 0; }
+
+/* Short confirmation at the bottom (e.g. "As default" in the step footer) */
+.guided .toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60;
+  max-width: min(90vw, 480px); padding: 10px 16px; border-radius: 10px;
+  background: var(--text, #222); color: var(--bg, #fff); font-size: 14px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
+}

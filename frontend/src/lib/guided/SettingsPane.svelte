@@ -2,7 +2,7 @@
   // Settings: global values that apply to every run. "Reset to defaults"
   // (step panels) leaves them alone.
   import { t } from './i18n.svelte.js';
-  import { shares, loadShares, setPublicUrl } from './shares.svelte.js';
+  import { shares, loadShares, setPublicUrl, setMadeWith } from './shares.svelte.js';
   import { onMount } from 'svelte';
 
   let { config = $bindable() } = $props();
@@ -21,10 +21,27 @@
   // Public address for shared links (stored with the shares, not in the config)
   let shareUrl = $state('');
   let shareMsg = $state('');
+  // "Erstellt mit" (design 78): link under the recipient page
+  let madeUrl = $state('');
+  let madeText = $state('');
+  let madeMsg = $state('');
   onMount(async () => {
     await loadShares();
     shareUrl = shares.public_url;
+    madeUrl = shares.made_with_url;
+    madeText = shares.made_with_text;
   });
+  async function saveMadeWith() {
+    if (madeUrl.trim() === shares.made_with_url && madeText.trim() === shares.made_with_text) return;
+    try {
+      await setMadeWith(madeUrl, madeText);
+      madeUrl = shares.made_with_url;
+      madeText = shares.made_with_text;
+      madeMsg = t('settings.shareSaved');
+    } catch (e) {
+      madeMsg = e.message;
+    }
+  }
   async function saveShareUrl() {
     if (shareUrl.trim() === shares.public_url) return;
     try {
@@ -37,7 +54,7 @@
   }
 </script>
 
-<h3 class="paneSection" style="margin-top:0">{t('settings.versions')}</h3>
+<h3 class="paneSection">{t('settings.versions')}</h3>
 <p class="muted">{t('settings.versionsHint')}</p>
 <label class="check mt">
   <input type="checkbox" checked={keepAll} onchange={(e) => setKeepAll(e.currentTarget.checked)} />
@@ -65,6 +82,14 @@
   <input id="g-workers" type="range" min="1" max="16" step="1" bind:value={config.processing.max_workers} />
   <span class="val">{config.processing.max_workers}</span>
 </div>
+
+<h3 class="paneSection">{t('settings.madeWith')}</h3>
+<p class="muted">{t('settings.madeWithHint')}</p>
+<label for="g-made-url">{t('settings.madeWithUrl')}</label>
+<input id="g-made-url" type="text" placeholder="https://example.org" bind:value={madeUrl} oninput={() => (madeMsg = '')} onchange={saveMadeWith} onkeydown={(e) => e.key === 'Enter' && saveMadeWith()} />
+<label for="g-made-text">{t('settings.madeWithText')}</label>
+<input id="g-made-text" type="text" maxlength="80" placeholder={t('settings.madeWithTextPh')} bind:value={madeText} oninput={() => (madeMsg = '')} onchange={saveMadeWith} onkeydown={(e) => e.key === 'Enter' && saveMadeWith()} />
+{#if madeMsg}<p class="muted small">{madeMsg}</p>{/if}
 
 <h3 class="paneSection">{t('settings.share')}</h3>
 <p class="muted">{t('settings.shareHint', { port: shares.share_port })}</p>
