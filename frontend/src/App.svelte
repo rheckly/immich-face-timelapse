@@ -4,6 +4,8 @@
   import ConnectionStatus from './lib/components/ConnectionStatus.svelte';
   import GalleryView from './lib/components/GalleryView.svelte';
   import OutputManager from './lib/components/OutputManager.svelte';
+  import ClassicStats from './lib/ClassicStats.svelte';
+  import ClassicAbout from './lib/ClassicAbout.svelte';
   import PeopleSelector from './lib/components/PeopleSelector.svelte';
   import ProcessingControls from './lib/components/ProcessingControls.svelte';
   import ProgressDisplay from './lib/components/ProgressDisplay.svelte';
@@ -319,6 +321,16 @@
         <br />
         See the <a href="https://immich.app/docs/features/command-line-interface#obtain-the-api-key" target="_blank" rel="noopener noreferrer">Immich docs</a> to create one.
       </p>
+    </section>
+  {/if}
+
+  {#if currentView !== 'gallery'}
+    <section class="stats">
+      <ClassicStats />
+    </section>
+    <!-- «Über» as in the guided view, directly below «Statistik» (brief 25.11.2026) -->
+    <section class="stats">
+      <ClassicAbout />
     </section>
   {/if}
 </main>

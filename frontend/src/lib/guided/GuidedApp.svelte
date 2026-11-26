@@ -5,6 +5,8 @@
   import { onDestroy, onMount, tick } from 'svelte';
   import './guided.css';
   import AboutPane from './AboutPane.svelte';
+  import StatsPane from './StatsPane.svelte';
+  import { stats, loadStats, last30 } from './stats.svelte.js';
   import ProfileButton from '../ProfileButton.svelte';
   import { theme } from '../theme.svelte.js';
   import ChangelogPane from './ChangelogPane.svelte';
@@ -60,7 +62,7 @@
   }));
   const stepL = (key) => STEPS.find((s) => s.box === key).label;
   const paneTitle = (k) =>
-    k === 'protocol' ? t('log.title') : k === 'history' ? t('history.title') : k === 'family' ? t('family.title') : k === 'shares' ? t('shares.title') : k === 'about' ? t('about.title') : k === 'settings' ? t('settings.title') : (STEPS.find((s) => s.pane === k)?.label ?? '');
+    k === 'protocol' ? t('log.title') : k === 'history' ? t('history.title') : k === 'family' ? t('family.title') : k === 'shares' ? t('shares.title') : k === 'about' ? t('about.title') : k === 'stats' ? t('stats.title') : k === 'settings' ? t('settings.title') : (STEPS.find((s) => s.pane === k)?.label ?? '');
   const pane2Title = (k) =>
     ({ adv: t('adv.title'), changelog: t('changelog.title'), music: t('music.title'), date: t('date.title'), pick: t('pick.title.' + titleWhich) })[k] ??
     FILTERS.find((f) => 'f:' + f.key === k)?.title ??
@@ -194,7 +196,7 @@
   // Start: replaceState, each change: pushState, Back/Forward (popstate)
   // restores panel by panel, a reload stays in the open panel. Panels that need
   // a selection (history details, album, share, photos) are not kept.
-  const HASH_PANES = new Set([...STEPS.map((s) => s.pane), 'history', 'shares', 'family', 'about', 'settings', 'protocol']);
+  const HASH_PANES = new Set([...STEPS.map((s) => s.pane), 'history', 'shares', 'family', 'stats', 'about', 'settings', 'protocol']);
   const HASH_PANE2 = { changelog: ['about'], adv: ['quality'], date: ['format'], music: ['video'], pick: ['intro', 'outro'] };
   const pane2Fits = (p, p2) => (p2.startsWith('f:') ? p === 'quality' && FILTERS.some((f) => 'f:' + f.key === p2) : !!HASH_PANE2[p2]?.includes(p));
   function panesFromHash() {
@@ -346,9 +348,9 @@
   let fit = $derived.by(() => {
     const ids = stack.map((p) => p.id);
     const leftW = Math.round(Math.min(380, Math.max(300, pageW * 0.32)));
-    const family = pane === 'family'; // the family panel is narrow, as in Mosaik
+    const family = pane === 'family'; // the family panel is narrow, the stats blade wide (up to 1100px), as in Mosaik
     const width = { left: leftW, pane: family ? 300 : 520, pane2: 480, right: 640, album: 560, share: 480, hist: 480, histVideo: 640, histPhotos: 640, review: 640 };
-    const track = { left: `${leftW}px`, pane: family ? '300px' : 'minmax(0,520px)', pane2: 'minmax(0,480px)', right: 'minmax(0,1fr)', album: 'minmax(0,1fr)', share: 'minmax(0,480px)', hist: 'minmax(0,480px)', histVideo: 'minmax(0,1fr)', histPhotos: 'minmax(0,1fr)', review: 'minmax(0,1fr)' };
+    const track = { left: `${leftW}px`, pane: family ? '300px' : pane === 'stats' ? 'minmax(0,1100px)' : 'minmax(0,520px)', pane2: 'minmax(0,480px)', right: 'minmax(0,1fr)', album: 'minmax(0,1fr)', share: 'minmax(0,480px)', hist: 'minmax(0,480px)', histVideo: 'minmax(0,1fr)', histPhotos: 'minmax(0,1fr)', review: 'minmax(0,1fr)' };
     let used = 40 + width[ids.at(-1)];
     let first = ids.length - 1;
     while (first > 0 && used + 16 + width[ids[first - 1]] <= pageW) {
@@ -691,6 +693,14 @@
     }
   });
   onMount(loadShares);
+  // Statistics: numbers for the box (views and likes of the last 30 days)
+  onMount(() => {
+    loadStats();
+  });
+  const statsSummary = $derived.by(() => {
+    const n = last30(stats.data);
+    return n ? t('stats.box', { views: fmt(n.views), likes: fmt(n.likes) }) : stats.error ? t('stats.failed') : '…';
+  });
 
   // Own version for the box "About" (decision 75)
   let appVersion = $state('');
@@ -1079,10 +1089,10 @@
   // like the click on the [>] (again: closes). Controls inside keep their own
   // click; the box does not become a button, keyboard and screen readers keep
   // using the [>].
-  const BOX_SELECTOR = '.guided section.box, .guided .settingRow, .guided .sectionHead';
+  const BOX_SELECTOR = '.guided section.box, .guided .settingRow, .guided .sectionHead, .guided .clBox';
   const CONTROLS = 'a,button,input,label,select,textarea,summary,[contenteditable]:not([contenteditable="false"])';
   function boxLead(box) {
-    return box.querySelector(':scope > .boxHead > .paneBtn, :scope > .settingOpen');
+    return box.querySelector(':scope > .boxHead > .paneBtn, :scope > .settingOpen, :scope > .clBoxHead > .paneBtn');
   }
   function onBoxClick(e) {
     if (e.defaultPrevented || !(e.target instanceof Element)) return;
@@ -1416,11 +1426,16 @@
           </Box>
         </div>
 
+        <div id="g-box-stats">
+          <Box title={t('stats.title')} paneOpen={pane === 'stats'} onopen={() => openPane('stats')}>
+            <p class="muted">{statsSummary}</p>
+          </Box>
+        </div>
+
         <div id="g-box-about">
           <Box title={t('about.title')} paneOpen={pane === 'about'} onopen={() => openPane('about')}>
-            <!-- Decision 75: dot in the status colour, own version, Immich version -->
+            <!-- «Über» einheitlich (Roger 25.11.2026, replaces the dot of decision 75): own version · Immich version -->
             <p class="muted aboutSum">
-              <span class="statusDot {immich.status}" title={immich.status === 'connected' ? t('immich.connected') : immich.status === 'checking' ? t('immich.checking') : t('immich.error')}></span>
               {appVersion || '…'}{#if immich.version} · Immich {immich.version.replace(/^v/, '')}{/if}
             </p>
           </Box>
@@ -1443,6 +1458,8 @@
             <DetailsPane stepLabel={stepL} {stepSum} onstep={onDetailsStep} {templates} ontemplate={templateFromRun} onstart={() => openPane('person')} disabled={busy} />
           {:else if pane === 'protocol'}
             <ProtocolPane />
+          {:else if pane === 'stats'}
+            <StatsPane />
           {:else if pane === 'about'}
             <AboutPane {immich} onretry={checkConnection} changelogOpen={pane2 === 'changelog'} onchangelog={() => openPane2('changelog')} />
           {:else if pane === 'settings'}

@@ -14,3 +14,24 @@ body {
   color: #e0e0e0;
   line-height: 1.6;
 }
+
+/* Entscheid 101 (GD) «Textlinks»: every link without a class of its own takes
+   the accent, visited the same, always underlined; links with a class of their
+   own keep their rule. A link whose only class is Svelte's scope hash (svelte-…
+   in the build, s-… in dev) counts as without a class, so do class="" and
+   class="hidden" (as Mosaik). :where keeps the specificity at 0 so component
+   rules win.
+   Outside .guided (classic view, always dark) the dark accent is the fallback. */
+:where(a:not([class]), a[class=''], a[class='hidden'], a[class^='svelte-']:not([class*=' ']), a[class^='s-']:not([class*=' '])) {
+  color: var(--accent, #6db3d6);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+:where(a:not([class]), a[class=''], a[class='hidden'], a[class^='svelte-']:not([class*=' ']), a[class^='s-']:not([class*=' '])):visited { color: var(--accent, #6db3d6); }
+:where(a:not([class]), a[class=''], a[class='hidden'], a[class^='svelte-']:not([class*=' ']), a[class^='s-']:not([class*=' '])):hover { text-decoration-thickness: 2px; }
+:where(a:not([class]), a[class=''], a[class='hidden'], a[class^='svelte-']:not([class*=' ']), a[class^='s-']:not([class*=' '])):focus-visible {
+  outline: 2px solid var(--accent, #6db3d6);
+  outline-offset: 2px;
+  border-radius: 2px;
+}

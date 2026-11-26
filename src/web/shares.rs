@@ -151,6 +151,17 @@ pub struct Share {
     /// back does not subtract.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub like_days: BTreeMap<NaiveDate, u64>,
+    /// Downloads of the video or the photos ZIP (statistics, brief of
+    /// 25.11.2026); the rules of [`Share::views`], no address is kept.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub downloads: u64,
+    /// Downloads per local day (the last [`VIEW_DAYS`] days).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub download_days: BTreeMap<NaiveDate, u64>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// Likes kept per link (as Puzzle).
@@ -202,6 +213,24 @@ fn like_days(days: &BTreeMap<NaiveDate, u64>, today: NaiveDate) -> Vec<LikeDay> 
         .map(|d| LikeDay {
             date: d.date,
             likes: d.views,
+        })
+        .collect()
+}
+
+/// One day in `downloadDays` (the rules of `viewDays`).
+#[derive(Serialize, Debug, PartialEq)]
+struct DownloadDay {
+    date: NaiveDate,
+    downloads: u64,
+}
+
+/// Days with downloads, newest first, the last [`VIEW_DAYS`] days only.
+fn download_days(days: &BTreeMap<NaiveDate, u64>, today: NaiveDate) -> Vec<DownloadDay> {
+    view_days(days, today)
+        .into_iter()
+        .map(|d| DownloadDay {
+            date: d.date,
+            downloads: d.views,
         })
         .collect()
 }
@@ -610,6 +639,7 @@ pub fn api_routes() -> Router<AppState> {
             patch(update_share).delete(delete_share),
         )
         .route("/api/internal/shares", get(internal_shares))
+        .route("/api/stats", get(stats))
         .route(
             "/api/internal/shares/{id}",
             delete(internal_revoke).patch(internal_change),
@@ -707,6 +737,17 @@ struct ListedShare {
     download: bool,
     /// The page and the downloads show metadata (design decision 50).
     metadata: bool,
+    /// The work of the link: the id in `works` (the output folder).
+    work: String,
+    /// The work is a video (always, a timelapse).
+    video: bool,
+    /// Downloads of the video or the photos, only when the page has a
+    /// download button (statistics, brief of 25.11.2026).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    downloads: Option<u64>,
+    /// Downloads per local day, newest first, with `downloads` only.
+    #[serde(rename = "downloadDays", skip_serializing_if = "Option::is_none")]
+    download_days: Option<Vec<DownloadDay>>,
 }
 
 /// What Smart Albums may change on a link (design decisions 48 and 49).
@@ -766,7 +807,17 @@ fn listed(share: &Share, person: Option<String>, public_url: &str, app_url: &str
         off_since: share.off_since,
         download: share.download,
         metadata: share.metadata,
+        work: share.folder.clone(),
+        video: true,
+        downloads: has_download(share).then_some(share.downloads),
+        download_days: has_download(share)
+            .then(|| download_days(&share.download_days, local_today())),
     }
+}
+
+/// The share page shows a download button (video or photos).
+fn has_download(share: &Share) -> bool {
+    share.download || share.photos
 }
 
 /// The list entry of `s`, `None` when its video is gone (the link no longer
@@ -803,8 +854,20 @@ async fn internal_shares(State(state): State<AppState>, headers: HeaderMap) -> R
     if let Some(refused) = key_refusal(&configured_key(), &headers) {
         return refused;
     }
+    Json(shares_report(&state, &headers).await).into_response()
+}
+
+/// `GET /api/stats`: the JSON of [`internal_shares`] for the panel
+/// "Statistik" of the app; behind the login like every `/api` path.
+async fn stats(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    Json(shares_report(&state, &headers).await).into_response()
+}
+
+/// Links, works and storage: the answer of the link list and of the
+/// statistics.
+async fn shares_report(state: &AppState, headers: &HeaderMap) -> serde_json::Value {
     let register = crate::web::family::Register::from_env();
-    let app_url = register.own_url().unwrap_or_else(|| origin(&headers));
+    let app_url = register.own_url().unwrap_or_else(|| origin(headers));
     let output_dir = state.config.read().await.output_dir.clone();
     let store = {
         let _guard = LOCK.lock().await;
@@ -818,12 +881,179 @@ async fn internal_shares(State(state): State<AppState>, headers: HeaderMap) -> R
         }
     }
     list.sort_by_key(|s| std::cmp::Reverse(s.created));
-    Json(serde_json::json!({
+    let (works, storage) = works_and_storage(&output_dir).await;
+    serde_json::json!({
         "source": register.own_id,
         "version": crate::web::VersionInfo::current().version,
+        "today": local_today(),
+        "keep": VIEW_DAYS,
         "shares": list,
-    }))
-    .into_response()
+        "works": works,
+        "storage": storage,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Works and storage (statistics, brief of 25.11.2026)
+// ---------------------------------------------------------------------------
+
+/// One work in `works`: a timelapse with its video. No path, no file name.
+#[derive(Serialize, Debug, PartialEq)]
+struct Work {
+    /// The output folder, as `work` of a link.
+    id: String,
+    title: String,
+    /// When the run was started (else when the folder was last changed).
+    created: DateTime<Utc>,
+    video: bool,
+    /// Size of the folder at the last measurement, missing before it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bytes: Option<u64>,
+}
+
+/// The storage of all works, measured at most once per [`STORAGE_TTL`].
+#[derive(Serialize, Clone, Debug, PartialEq)]
+struct Storage {
+    bytes: u64,
+    files: u64,
+    measured: DateTime<Utc>,
+}
+
+/// How long a measurement of the storage holds.
+const STORAGE_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// The last measurement: when, of which folder, total and bytes per folder.
+struct Measured {
+    at: Instant,
+    dir: PathBuf,
+    total: Storage,
+    per_work: std::collections::HashMap<String, u64>,
+}
+
+static MEASURED: tokio::sync::Mutex<Option<Measured>> = tokio::sync::Mutex::const_new(None);
+
+/// Bytes and files below `dir`; symbolic links are not followed.
+fn dir_size(dir: &std::path::Path) -> (u64, u64) {
+    let (mut bytes, mut files) = (0, 0);
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() {
+                todo.push(e.path());
+            } else if t.is_file() {
+                if let Ok(m) = e.metadata() {
+                    bytes += m.len();
+                    files += 1;
+                }
+            }
+        }
+    }
+    (bytes, files)
+}
+
+/// Measures the output folder: the total and the bytes of every folder.
+fn measure(output_dir: &std::path::Path) -> (Storage, std::collections::HashMap<String, u64>) {
+    let (mut bytes, mut files) = (0, 0);
+    let mut per_work = std::collections::HashMap::new();
+    if let Ok(entries) = std::fs::read_dir(output_dir) {
+        for e in entries.flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() {
+                let (b, f) = dir_size(&e.path());
+                bytes += b;
+                files += f;
+                per_work.insert(e.file_name().to_string_lossy().to_string(), b);
+            } else if t.is_file() {
+                if let Ok(m) = e.metadata() {
+                    bytes += m.len();
+                    files += 1;
+                }
+            }
+        }
+    }
+    let total = Storage {
+        bytes,
+        files,
+        measured: Utc::now(),
+    };
+    (total, per_work)
+}
+
+/// The works (folders with their video, newest first) and the storage.
+async fn works_and_storage(output_dir: &std::path::Path) -> (Vec<Work>, Storage) {
+    let (total, per_work) = {
+        let mut guard = MEASURED.lock().await;
+        let fresh = guard
+            .as_ref()
+            .is_some_and(|m| m.dir == output_dir && m.at.elapsed() < STORAGE_TTL);
+        if !fresh {
+            let dir = output_dir.to_path_buf();
+            let (total, per_work) = tokio::task::spawn_blocking(move || measure(&dir))
+                .await
+                .unwrap_or_else(|_| {
+                    let empty = Storage {
+                        bytes: 0,
+                        files: 0,
+                        measured: Utc::now(),
+                    };
+                    (empty, Default::default())
+                });
+            *guard = Some(Measured {
+                at: Instant::now(),
+                dir: output_dir.to_path_buf(),
+                total,
+                per_work,
+            });
+        }
+        let m = guard.as_ref().expect("measured above");
+        (m.total.clone(), m.per_work.clone())
+    };
+    let mut works = Vec::new();
+    if let Ok(mut entries) = tokio::fs::read_dir(output_dir).await {
+        while let Ok(Some(e)) = entries.next_entry().await {
+            let id = e.file_name().to_string_lossy().to_string();
+            if validate_path_component(&id, "folder name").is_err()
+                || tokio::fs::metadata(video_path(output_dir, &id)).await.is_err()
+            {
+                continue;
+            }
+            let run = crate::run_info::read(&e.path()).await;
+            let text = |k: &str| {
+                run.as_ref()
+                    .and_then(|r| r.get(k))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            let person = text("person_name");
+            let created = text("created")
+                .and_then(|c| DateTime::parse_from_rfc3339(&c).ok())
+                .map(|c| c.with_timezone(&Utc));
+            let created = match created {
+                Some(c) => c,
+                None => e
+                    .metadata()
+                    .await
+                    .and_then(|m| m.modified())
+                    .map(DateTime::<Utc>::from)
+                    .unwrap_or_else(|_| Utc::now()),
+            };
+            works.push(Work {
+                title: item_name(person.as_deref(), &id),
+                bytes: per_work.get(&id).copied(),
+                created,
+                video: true,
+                id,
+            });
+        }
+    }
+    works.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| a.id.cmp(&b.id)));
+    (works, total)
 }
 
 /// `DELETE /api/internal/shares/{id}`: Smart Albums revokes a link (design
@@ -1234,6 +1464,8 @@ async fn create_share(
         view_days: BTreeMap::new(),
         likers: Vec::new(),
         like_days: BTreeMap::new(),
+        downloads: 0,
+        download_days: BTreeMap::new(),
         active: true,
         off_since: None,
         password,
@@ -1495,6 +1727,64 @@ async fn record_view(token: &str, method: &Method, headers: &HeaderMap, peer: Op
             .unwrap_or_default();
         crate::web::protocol::log_with("linkView", &item, Some(token), None, false);
     }
+}
+
+/// Adds one download to the share, also for the local day `today`;
+/// `false` when it is gone.
+fn add_download(store: &mut ShareStore, token: &str, today: NaiveDate) -> bool {
+    match store.shares.iter_mut().find(|s| s.token == token) {
+        Some(s) => {
+            s.downloads += 1;
+            *s.download_days.entry(today).or_default() += 1;
+            s.download_days.retain(|&d, _| recent_day(d, today));
+            true
+        }
+        None => false,
+    }
+}
+
+/// Whether a request starts a download: no `Range`, or one from byte 0 (a
+/// player or a resumed download asks for the rest and does not count).
+fn starts_download(headers: &HeaderMap) -> bool {
+    match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        None => true,
+        Some(r) => r.trim().starts_with("bytes=0-"),
+    }
+}
+
+/// Counts a download of the video or the photos with the rules of a view:
+/// not HEAD, no bot, once per address and link within [`VIEW_WINDOW`].
+async fn record_download(token: &str, method: &Method, headers: &HeaderMap, peer: Option<IpAddr>) {
+    if !counts_as_view(method, headers) || !starts_download(headers) {
+        return;
+    }
+    let ip = crate::web::auth::client_ip(peer, headers);
+    let first = {
+        let mut guard = RECENT_VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+        first_view(
+            guard.get_or_insert_with(Default::default),
+            &format!("{token}:download"),
+            ip,
+            Instant::now(),
+        )
+    };
+    if !first {
+        return;
+    }
+    let _guard = LOCK.lock().await;
+    let mut store = load().await;
+    if add_download(&mut store, token, local_today()) {
+        if let Err((_, e)) = save(&store).await {
+            tracing::warn!("Cannot count share download: {e}");
+        }
+    }
+}
+
+/// The peer address of a request, if the server knows it.
+fn peer_ip(req: &Request) -> Option<IpAddr> {
+    req.extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip())
 }
 
 /// The visitor id of a like (`X-Visitor`, 16 random bytes as hex in the
@@ -2164,6 +2454,10 @@ async fn share_video(
             .uri()
             .query()
             .is_some_and(|q| q.split('&').any(|p| p == "download=1"));
+    if attach {
+        let peer = peer_ip(&req);
+        record_download(&share.token, req.method(), req.headers(), peer).await;
+    }
     let mut res = serve_file(video, req).await;
     if attach {
         let value = format!("attachment; filename=\"{}.mp4\"", download_name(&share));
@@ -2198,6 +2492,8 @@ async fn share_photos(
     let Some(zip) = ensure_photos_zip(&video, !share.metadata).await else {
         return hint_status(Hint::Invalid);
     };
+    let peer = peer_ip(&req);
+    record_download(&share.token, req.method(), req.headers(), peer).await;
     let mut res = serve_file(zip, req).await;
     let value = format!(
         "attachment; filename=\"{}-Fotos.zip\"",
@@ -2906,6 +3202,8 @@ mod tests {
             view_days: BTreeMap::new(),
             likers: Vec::new(),
             like_days: BTreeMap::new(),
+            downloads: 0,
+            download_days: BTreeMap::new(),
             active: true,
             off_since: None,
             password: None,
@@ -2951,6 +3249,8 @@ mod tests {
             view_days: BTreeMap::new(),
             likers: Vec::new(),
             like_days: BTreeMap::new(),
+            downloads: 0,
+            download_days: BTreeMap::new(),
             active: true,
             off_since: None,
             password: None,
@@ -4224,5 +4524,78 @@ mod tests {
         assert!(made_with_url("https://a\"b").is_err());
         assert_eq!(made_with_text("  Eigenes  ").unwrap(), "Eigenes");
         assert!(made_with_text(&"x".repeat(81)).is_err());
+    }
+
+    #[test]
+    fn downloads_count_per_day_and_stay_out_without_a_button() {
+        let mut store = ShareStore {
+            public_url: String::new(),
+            made_with_url: String::new(),
+            made_with_text: String::new(),
+            copyright: String::new(),
+            shares: vec![share("a", None)],
+        };
+        let today = local_today();
+        assert!(add_download(&mut store, "a", today));
+        assert!(add_download(&mut store, "a", today));
+        assert!(!add_download(&mut store, "zz", today));
+        assert_eq!(store.shares[0].downloads, 2);
+        assert_eq!(store.shares[0].download_days[&today], 2);
+        // An old day beyond the kept year goes
+        store.shares[0]
+            .download_days
+            .insert(today - Duration::days(VIEW_DAYS + 5), 3);
+        assert!(add_download(&mut store, "a", today));
+        assert_eq!(store.shares[0].download_days.len(), 1);
+        // Without a download button: no download fields at all
+        let s = store.shares[0].clone();
+        let json = serde_json::to_value(listed(&s, None, "", "https://ft.example.com")).unwrap();
+        assert_eq!(json["work"], "Anna_2024-01-01_1200");
+        assert_eq!(json["video"], true);
+        assert!(json.get("downloads").is_none() && json.get("downloadDays").is_none());
+        // With one: the total and the days, newest first
+        let mut d = s.clone();
+        d.download = true;
+        d.download_days.insert(today - Duration::days(2), 1);
+        let json = serde_json::to_value(listed(&d, None, "", "https://ft.example.com")).unwrap();
+        assert_eq!(json["downloads"], 3);
+        assert_eq!(json["downloadDays"][0]["downloads"], 3);
+        assert_eq!(json["downloadDays"][1]["date"], (today - Duration::days(2)).to_string());
+        let mut p = s;
+        p.photos = true;
+        let json = serde_json::to_value(listed(&p, None, "", "https://ft.example.com")).unwrap();
+        assert_eq!(json["downloads"], 3);
+        // Saved only when there are downloads; old files load with 0
+        let saved = serde_json::to_string(&share("b", None)).unwrap();
+        assert!(!saved.contains("downloads") && !saved.contains("download_days"));
+    }
+
+    #[test]
+    fn only_the_start_of_a_download_counts() {
+        let mut h = HeaderMap::new();
+        assert!(starts_download(&h));
+        h.insert(header::RANGE, HeaderValue::from_static("bytes=0-"));
+        assert!(starts_download(&h));
+        h.insert(header::RANGE, HeaderValue::from_static("bytes=1048576-"));
+        assert!(!starts_download(&h));
+    }
+
+    #[test]
+    fn storage_counts_bytes_and_files_per_folder() {
+        let dir = std::env::temp_dir().join(format!("ft-storage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Anna_2024/images")).unwrap();
+        std::fs::write(dir.join("Anna_2024/Anna_2024.mp4"), [0u8; 100]).unwrap();
+        std::fs::write(dir.join("Anna_2024/images/1.jpg"), [0u8; 50]).unwrap();
+        std::fs::create_dir_all(dir.join("Ben")).unwrap();
+        std::fs::write(dir.join("Ben/x.jpg"), [0u8; 7]).unwrap();
+        std::fs::write(dir.join("loose.txt"), [0u8; 3]).unwrap();
+        let (total, per) = measure(&dir);
+        assert_eq!((total.bytes, total.files), (160, 4));
+        assert_eq!(per["Anna_2024"], 150);
+        assert_eq!(per["Ben"], 7);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (none, per) = measure(&dir);
+        assert_eq!((none.bytes, none.files, per.len()), (0, 0, 0));
     }
 }

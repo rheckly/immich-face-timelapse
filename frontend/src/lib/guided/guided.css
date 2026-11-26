@@ -114,7 +114,7 @@
 .guided .logo { width: 30px; height: 30px; border-radius: 7px; display: block; }
 .guided .brandText { display: flex; flex-direction: column; line-height: 1.2; min-width: 0; }
 .guided .tagline { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-@media (max-width: 640px) { .guided .tagline { display: none; } }
+@media (max-width: 600px) { .guided .tagline { display: none; } }
 /* Reused ConnectionStatus has a fixed dark pill: follow the theme here only */
 .guided > header .connection-status { background: var(--bg); border: 1px solid var(--line); color: var(--text); }
 .guided .crumbs { flex: 1 1 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; font-size: 13px; }
@@ -207,11 +207,13 @@
 /* The whole box opens its panel (as Puzzle 0.1.14, click handled in GuidedApp) */
 .guided section.box:has(> .boxHead > .paneBtn:not(:disabled)),
 .guided .settingRow:has(> .settingOpen),
-.guided .sectionHead:has(> .settingOpen) { cursor: pointer; }
+.guided .sectionHead:has(> .settingOpen),
+.guided .clBox:has(> .clBoxHead > .paneBtn) { cursor: pointer; }
 @media (hover: hover) {
   .guided section.box:has(> .boxHead > .paneBtn:not(:disabled)):hover,
   .guided .settingRow:not(.on):has(> .settingOpen):hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
-  .guided .sectionHead:has(> .settingOpen):hover h3 { color: var(--accent); }
+  .guided .sectionHead:has(> .settingOpen):hover h3,
+  .guided .clBox:has(> .clBoxHead > .paneBtn):hover .clBoxHead h3 { color: var(--accent); }
 }
 .guided .paneBtn.on, .guided .settingOpen.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .guided .box.locked { opacity: 0.55; }
@@ -290,8 +292,9 @@
 }
 .guided .paneSection { margin: 18px 0 8px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 15px; }
 .guided .aboutTable { border-collapse: collapse; font-size: 14px; }
-.guided .aboutTable th { text-align: left; font-weight: normal; color: var(--muted); padding: 3px 16px 3px 0; vertical-align: top; }
-.guided .aboutTable td { padding: 3px 0; overflow-wrap: anywhere; }
+/* No lines between rows, only between sections (as in Collage and Reels) */
+.guided .aboutTable th { position: static; background: none; border-bottom: 0; text-align: left; font-weight: normal; color: var(--muted); padding: 3px 16px 3px 0; vertical-align: top; }
+.guided .aboutTable td { border-bottom: 0; padding: 3px 0; overflow-wrap: anywhere; }
 .guided .paneSection.first { margin-top: 0; padding-top: 0; border-top: 0; }
 .guided .sectionHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .guided .sectionHead h3 { margin: 0; font-size: inherit; }
