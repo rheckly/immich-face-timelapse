@@ -7,6 +7,7 @@
   import ValiditySelect from './ValiditySelect.svelte';
   import PasswordSwitch from './PasswordSwitch.svelte';
   import QrSection from './QrSection.svelte';
+  import { hpTrack } from '../umami.js';
 
   let { folderName, defaultTitle = '' } = $props();
 
@@ -55,6 +56,7 @@
     const s = await createShare(folderName, title, { ...validityBody(validity, validDate), valid_from: validFrom || null }, download, photos, pwOn ? password : '', metadata);
     pwOn = false;
     password = '';
+    hpTrack('Geteilt', { quelle: 'app', art: 'link' });
     if (s.url) copy(s);
   });
   const extend = (s) => {

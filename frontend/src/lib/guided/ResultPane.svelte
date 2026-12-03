@@ -3,6 +3,7 @@
   import { formatSize } from '../utils.js';
   import { shares, sharesOf, formatDate, pendingPrefix } from './shares.svelte.js';
   import CopyLink from './CopyLink.svelte';
+  import { hpTrack } from '../umami.js';
 
   // stamp changes whenever the result may have changed, so the video is not served from the cache
   let { folderName, folder = null, stamp = 0, photosOpen = false, onphotos, shareOpen = false, onshare, stale = false, onrecreate } = $props();
@@ -44,7 +45,7 @@
 {#if !failed}
   <h3 class="paneSection">{t('result.download')}</h3>
   <div class="btnRow">
-    <a class="btn primary" href={videoUrl} download="{folderName}.mp4">{t('result.downloadVideo')}</a>
+    <a class="btn primary" href={videoUrl} download="{folderName}.mp4" onclick={() => hpTrack('Gespeichert', { quelle: 'app' })}>{t('result.downloadVideo')}</a>
     <a class="btn" href={videoUrl} target="_blank" rel="noopener">{t('result.newTab')}</a>
   </div>
 

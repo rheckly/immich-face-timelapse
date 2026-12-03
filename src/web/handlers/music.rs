@@ -3,12 +3,14 @@
 use crate::video::{list_music, probe_duration, MusicTrack, AUDIO_EXTENSIONS};
 use crate::web::state::AppState;
 use axum::{
-    body::Bytes,
-    extract::{Path, State},
-    http::StatusCode,
-    response::Json,
+    body::{Body, Bytes},
+    extract::{Path, Request, State},
+    http::{header, HeaderValue, StatusCode},
+    response::{IntoResponse, Json, Response},
 };
 use serde::Serialize;
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
 
 /// Largest music file accepted by the upload, in bytes.
 pub const MAX_UPLOAD_BYTES: usize = 200 * 1024 * 1024;
@@ -68,6 +70,38 @@ fn valid_upload_name(name: &str) -> Result<(), String> {
             "Only audio files can be uploaded ({})",
             AUDIO_EXTENSIONS.join(", ")
         )),
+    }
+}
+
+/// Play a music track for listening in the browser.
+///
+/// `GET /api/music/{filename}`: same name check as the upload (no folders),
+/// served with range support so the player can seek.
+pub async fn get_music_track(
+    State(state): State<AppState>,
+    Path(filename): Path<String>,
+    req: Request,
+) -> Response {
+    if let Err(e) = valid_upload_name(&filename) {
+        return (StatusCode::BAD_REQUEST, e).into_response();
+    }
+    let path = state.config.read().await.music_dir.join(&filename);
+    if !tokio::fs::metadata(&path)
+        .await
+        .map(|m| m.is_file())
+        .unwrap_or(false)
+    {
+        return (StatusCode::NOT_FOUND, format!("'{}' not found", filename)).into_response();
+    }
+    match ServeFile::new(path).oneshot(req).await {
+        Ok(mut res) => {
+            res.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=300"),
+            );
+            res.map(Body::new)
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 

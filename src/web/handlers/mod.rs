@@ -44,7 +44,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use albums::{get_album_thumbnail, get_albums};
 use config::{get_config, get_config_defaults, update_config};
 use health::{check_connection, health_check, public_health, version_info};
-use music::{list_music_tracks, upload_music_track, MAX_UPLOAD_BYTES};
+use music::{get_music_track, list_music_tracks, upload_music_track, MAX_UPLOAD_BYTES};
 use output::{
     cleanup_all_output, cleanup_output_folder, compile_folder_video, delete_images_bulk,
     delete_single_image, get_run_info, get_selection, list_folder_images, list_output_folders,
@@ -86,6 +86,7 @@ pub fn create_router(state: AppState) -> Router {
         .unwrap_or(std::path::Path::new("."));
     let auth = auth::Auth::from_env(config_dir);
     crate::web::protocol::init(config_dir);
+    crate::web::jobs::init(config_dir);
     let register = crate::web::family::Register::from_env();
     tracing::info!(
         "Family: {} ({} services), family login {}",
@@ -165,6 +166,7 @@ pub fn create_router_with_family(
             post(compile_folder_video),
         )
         .merge(crate::web::shares::api_routes())
+        .merge(crate::web::jobs::routes())
         .route("/api/config", get(get_config))
         .route("/api/config", put(update_config))
         .route("/api/config/defaults", get(get_config_defaults))
@@ -173,10 +175,13 @@ pub fn create_router_with_family(
         .route("/api/music", get(list_music_tracks))
         .route(
             "/api/music/{filename}",
-            post(upload_music_track).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+            get(get_music_track)
+                .post(upload_music_track)
+                .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
         )
         .route("/api/fonts", get(get_fonts))
         .route("/api/analytics", get(crate::web::analytics::get_analytics))
+        .route("/hp-umami.js", get(crate::web::analytics::hp_umami_js))
         .route("/api/titles/images", get(get_title_images))
         .route(
             "/api/titles/images/{filename}",

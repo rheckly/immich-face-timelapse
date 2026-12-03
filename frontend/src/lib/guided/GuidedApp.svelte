@@ -3,6 +3,7 @@
   // the right (Mosaik pattern). Uses the same API, settings and localStorage
   // keys as the classic view, so both views stay in sync.
   import { onDestroy, onMount, tick } from 'svelte';
+  import { hpPage, hpTrack } from '../umami.js';
   import './guided.css';
   import AboutPane from './AboutPane.svelte';
   import StatsPane from './StatsPane.svelte';
@@ -127,6 +128,8 @@
   // ---------- Panels ----------
   let pane = $state(null); // 'history' or the pane of a step
   let pane2 = $state(null); // 'f:<filter>' | 'adv' | 'music' | 'date' | 'pick'
+  // Statistics: each panel is an area (/app/<pane>, /app/start without one)
+  $effect(() => hpPage(pane || 'start'));
   let titleWhich = $derived(pane === 'outro' ? 'outro' : 'intro'); // card whose image is picked in 'pick'
   let pickAlbum = $state(null); // level 3: album opened in the image picker
   function openPickAlbum(a) {
@@ -628,7 +631,10 @@
         if (finished && wasActive) {
           loadOutputFolders();
           resultStamp = Date.now();
-          if (data.status === JOB_STATUS.completed && !data.awaiting_review) rememberResult(completedFolderName, editState());
+          if (data.status === JOB_STATUS.completed && !data.awaiting_review) {
+            rememberResult(completedFolderName, editState());
+            hpTrack('Erstellt', { quelle: 'app' });
+          }
         }
       } catch (e) {
         console.error('Failed to parse WebSocket message:', e);

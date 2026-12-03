@@ -123,6 +123,7 @@ services:
       - UMAMI_URL=${UMAMI_URL:-}
       - UMAMI_WEBSITE_ID=${UMAMI_WEBSITE_ID:-}   # web interface
       - UMAMI_LINKS_ID=${UMAMI_LINKS_ID:-}       # public share pages
+      - UMAMI_DOMAINS=${UMAMI_DOMAINS:-}         # optional: real hosts, others are not counted
     volumes:
       - ./config:/app/config
       - ./output:/app/output
@@ -178,6 +179,7 @@ e.g. `"5002:5000"`, if the original already uses 5000.
 | `UMAMI_URL` | no | Umami server (or its tracker script URL) for usage statistics |
 | `UMAMI_WEBSITE_ID` | no | Umami website ID of the app (web interface); not counted without it |
 | `UMAMI_LINKS_ID` | no | Umami website ID of the public share pages, tagged `face-timelapse`; not counted without it |
+| `UMAMI_DOMAINS` | no | Comma-separated host names that count (Umami `data-domains`); visits from other hosts, e.g. test setups, are not counted. Without it every host counts |
 | `LOGIN_USER` | no | User name of the login (default `admin`) |
 | `LOGIN_PASSWORD` | no | Password of the login; turns the login on. Without it the web interface is open as before |
 | `LOGIN_NAME` | no | Display name in the profile menu, e.g. `Jane Doe` (initials `JD`); default is the user name |
@@ -311,10 +313,18 @@ and a link to the other language (`?lang=en` / `?lang=de`). The language is the 
 
 `video.mp4`, `poster.jpg` and `photos.zip` answer with the same status and no page. The pages contain nothing of the
 link, not even its code, and are sent with `Cache-Control: no-store`, `X-Robots-Tag: noindex` and
-`Referrer-Policy: no-referrer`. With `UMAMI_LINKS_ID` they report to Umami as `<prefix>/` without referrer, plus an
-event `Hinweis` with `grund` = `ungueltig`, `abgelaufen`, `nicht-aktiv`, `noch-nicht`, `passwort` or `basis`;
-without it there is no script. Every Umami call uses the function form of `umami.track`, which sets `url` and
-`referrer` itself; the form `umami.track('name', data)` would send the real address with the code.
+`Referrer-Policy: no-referrer`. With `UMAMI_LINKS_ID` they report to Umami as `/link/` (hint pages as
+`/link/hinweis` with an event `Hinweis` and `grund` = `ungueltig`, `abgelaufen`, `nicht-aktiv`, `noch-nicht`,
+`passwort`, `gesperrt` or `basis`), without title and referrer; a like reports `Like`, a download `Gespeichert`.
+Without it there is no script.
+
+All statistics go through the shared building block `hp-umami.js` (served by the app at `/hp-umami.js` and at
+`/<prefix>/hp-umami.js` on the share port, same origin as the page). It is loaded before the Umami tracker, which
+gets `data-before-send="hpSend"`: the building block replaces the address with the fixed path, clears title and (on
+share pages) referrer, sets the tag and drops every other event. The app reports its panels as `/app/<panel>`
+(`/app/start` without a panel, `/app/klassisch` for the classic view) and the events `Erstellt` (a timelapse is
+finished), `Geteilt` (`art` = `link` for a new link, `qr` for a QR code download) and `Gespeichert` (video
+download), each with `quelle` = `app`. No code calls `umami.track` or uses `data-umami-event` directly.
 
 Each link has a **title** (up to 120 characters), prefilled with the timelapse's name ("Timelapse – <name>") and
 changeable later under **Shared timelapses**. It is the heading of the share page, the browser tab and the link

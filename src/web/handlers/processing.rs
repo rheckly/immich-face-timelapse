@@ -159,6 +159,11 @@ pub async fn start_processing(
         };
         *progress = new_progress.clone();
         let _ = state.progress_tx.send(new_progress);
+        // Jobs hub: the work in queue.items and its run
+        state.set_run_start(crate::web::jobs::RunStart::now(
+            crate::web::jobs::KIND_TIMELAPSE,
+            request.person_name.as_deref().unwrap_or(""),
+        ));
     }
 
     // Create cancellation token

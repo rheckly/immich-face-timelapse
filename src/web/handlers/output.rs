@@ -672,8 +672,17 @@ pub async fn compile_folder_video(
             video_secs: None,
             ..base
         };
+        let title = new_progress
+            .person_name
+            .clone()
+            .unwrap_or_else(|| folder_name.clone());
         *progress = new_progress.clone();
         let _ = state.progress_tx.send(new_progress);
+        // Jobs hub: the work in queue.items and its run
+        state.set_run_start(crate::web::jobs::RunStart::now(
+            crate::web::jobs::KIND_VIDEO,
+            &title,
+        ));
     }
 
     crate::web::protocol::log("videoMake", &folder_name);
@@ -740,20 +749,29 @@ pub async fn compile_folder_video(
                     crate::job::remove_frames(&images_dir).await;
                     let _ = tokio::fs::remove_dir_all(folder_path.join(EXCLUDED_DIR)).await;
                 }
-                job_state
-                    .update_progress(Progress {
-                        status: JobStatus::Completed,
-                        completed: image_count,
-                        total: image_count,
-                        message: Some("Video compilation complete".to_string()),
-                        video_millis: Some(started.elapsed().as_millis() as u64),
-                        video_secs,
-                        ..base.clone()
-                    })
-                    .await;
+                let done = Progress {
+                    status: JobStatus::Completed,
+                    completed: image_count,
+                    total: image_count,
+                    message: Some("Video compilation complete".to_string()),
+                    video_millis: Some(started.elapsed().as_millis() as u64),
+                    video_secs,
+                    ..base.clone()
+                };
+                crate::web::jobs::finish(&job_state, &done, crate::web::jobs::Outcome::Done);
+                job_state.update_progress(done).await;
             }
             Err(e) => {
+                let last = Progress {
+                    total: image_count,
+                    ..base.clone()
+                };
                 if cancel_token.is_cancelled() {
+                    crate::web::jobs::finish(
+                        &job_state,
+                        &last,
+                        crate::web::jobs::Outcome::Cancelled,
+                    );
                     job_state
                         .update_progress(Progress {
                             status: JobStatus::Cancelled,
@@ -764,6 +782,12 @@ pub async fn compile_folder_video(
                         .await;
                 } else {
                     tracing::error!("Video compilation failed: {}", e);
+                    let msg = e.to_string();
+                    crate::web::jobs::finish(
+                        &job_state,
+                        &last,
+                        crate::web::jobs::Outcome::Failed(&msg),
+                    );
                     job_state
                         .update_progress(Progress {
                             status: JobStatus::Error(e.to_string()),

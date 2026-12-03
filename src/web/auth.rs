@@ -414,7 +414,10 @@ fn is_public(path: &str) -> bool {
             | "/api/auth/logout"
             | "/api/auth/session"
             | "/api/internal/shares" // own key instead of a login (web::shares)
+            | "/api/internal/jobs" // jobs hub, same key (web::jobs)
     ) || path.starts_with("/api/internal/shares/") // revoking, same key
+        || path.starts_with("/api/internal/jobs/")
+        || path.starts_with("/api/internal/queue/")
         || path.starts_with("/brand/") // logos for the login page and link previews
 }
 

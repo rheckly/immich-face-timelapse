@@ -2,6 +2,7 @@
   import { formatSize, formatFolderVersion } from '../utils.js';
   import { showErrorAlert } from '../errorHandler.js';
   import { API } from '../constants.js';
+  import { hpTrack } from '../umami.js';
 
   let { disabled = false, folders = [], onOpenGallery, onFolderDeleted } = $props();
 
@@ -86,6 +87,7 @@
                 href="/output/{encodeURIComponent(folder.name)}/{encodeURIComponent(folder.name)}.mp4"
                 download="{folder.name}.mp4"
                 class="action-btn"
+                onclick={() => hpTrack('Gespeichert', { quelle: 'app' })}
               >
                 Download
               </a>

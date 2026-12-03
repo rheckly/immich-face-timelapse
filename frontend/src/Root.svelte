@@ -6,6 +6,7 @@
   import VersionBadge from './lib/components/VersionBadge.svelte';
   import ProfileButton from './lib/ProfileButton.svelte';
   import { STORAGE_KEYS } from './lib/constants.js';
+  import { hpPage } from './lib/umami.js';
 
   function loadView() {
     try {
@@ -17,6 +18,11 @@
   }
 
   let view = $state(loadView());
+
+  // Statistics: the classic view is one area; the guided one reports its panes
+  $effect(() => {
+    if (view === 'classic') hpPage('klassisch');
+  });
 
   function setView(next) {
     view = next;

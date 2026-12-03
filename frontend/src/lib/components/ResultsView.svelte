@@ -1,4 +1,6 @@
 <script>
+  import { hpTrack } from '../umami.js';
+
   let { folderName = null } = $props();
 
   let cacheBust = $state(Date.now());
@@ -43,7 +45,7 @@
     </div>
 
     <div class="actions">
-      <a href={videoUrl} download="{folderName}.mp4" class="download-btn">
+      <a href={videoUrl} download="{folderName}.mp4" class="download-btn" onclick={() => hpTrack('Gespeichert', { quelle: 'app' })}>
         Download Video
       </a>
     </div>

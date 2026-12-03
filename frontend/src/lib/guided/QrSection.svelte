@@ -4,6 +4,7 @@
   // (SVG, file name "<work>-qr.svg"). Expired or switched off: grey with a hint.
   import { t } from './i18n.svelte.js';
   import { qrSvgText } from './qr.js';
+  import { hpTrack } from '../umami.js';
 
   let { url, name = 'Face-Timelapse', off = false } = $props();
 
@@ -23,6 +24,8 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    // Statistics: the QR code is always shown, so its download counts as sharing
+    hpTrack('Geteilt', { quelle: 'app', art: 'qr' });
   }
 </script>
 

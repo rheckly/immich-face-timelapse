@@ -681,7 +681,7 @@ fn check_key(configured: &str, headers: &HeaderMap) -> KeyCheck {
 
 /// Answer for a refused key (404 without key, 401 for a missing or wrong
 /// one); `None` when the key fits.
-fn key_refusal(configured: &str, headers: &HeaderMap) -> Option<Response> {
+pub(crate) fn key_refusal(configured: &str, headers: &HeaderMap) -> Option<Response> {
     match check_key(configured, headers) {
         KeyCheck::Off => Some(StatusCode::NOT_FOUND.into_response()),
         KeyCheck::Refused => Some(
@@ -695,7 +695,7 @@ fn key_refusal(configured: &str, headers: &HeaderMap) -> Option<Response> {
     }
 }
 
-fn configured_key() -> String {
+pub(crate) fn configured_key() -> String {
     std::env::var(ENV_SHARES_API_KEY).unwrap_or_default()
 }
 
@@ -1017,7 +1017,9 @@ async fn works_and_storage(output_dir: &std::path::Path) -> (Vec<Work>, Storage)
         while let Ok(Some(e)) = entries.next_entry().await {
             let id = e.file_name().to_string_lossy().to_string();
             if validate_path_component(&id, "folder name").is_err()
-                || tokio::fs::metadata(video_path(output_dir, &id)).await.is_err()
+                || tokio::fs::metadata(video_path(output_dir, &id))
+                    .await
+                    .is_err()
             {
                 continue;
             }
@@ -1954,6 +1956,12 @@ pub fn public_router(state: AppState) -> Router {
         )
         .route("/favicon.svg", get(crate::web::auth::favicon))
         .route("/{prefix}/favicon.svg", get(crate::web::auth::favicon))
+        // Statistics building block, same origin as the page
+        .route("/hp-umami.js", get(crate::web::analytics::hp_umami_js))
+        .route(
+            "/{prefix}/hp-umami.js",
+            get(crate::web::analytics::hp_umami_js),
+        )
         .route(
             "/robots.txt",
             get(|| async { robots_txt(&current_prefix().await) }),
@@ -2423,11 +2431,16 @@ like.onclick = async () => {
   const before = [likes, liked];
   liked = !liked; likes = Math.max(0, likes + (liked ? 1 : -1)); draw();
   if (liked) { like.classList.remove("pop"); void like.offsetWidth; like.classList.add("pop"); }
-  try { await call({ on: liked }); } catch (e) { [likes, liked] = before; }
+  try {
+    await call({ on: liked });
+    if (liked && window.hp) hp.track("Like");
+  } catch (e) { [likes, liked] = before; }
   busy = false; draw();
 };
 draw();
 call().then(draw, () => {});
+// Statistics: a download counts as "Gespeichert" (no file names)
+document.querySelectorAll("#bar a[download]").forEach(a => a.addEventListener("click", () => { if (window.hp) hp.track("Gespeichert"); }));
 </script>
 </body>
 </html>"##;
@@ -3025,7 +3038,19 @@ fn password_page(root: &str, english: bool, ask: PasswordAsk) -> Response {
     );
     let mut res = (
         status,
-        Html(card_html(root, english, title, line, "", &form, "passwort")),
+        // Statistics: a locked link counts as "gesperrt", otherwise "passwort"
+        Html(card_html(
+            root,
+            english,
+            title,
+            line,
+            "",
+            &form,
+            match ask {
+                PasswordAsk::Locked(_) => "gesperrt",
+                _ => "passwort",
+            },
+        )),
     )
         .into_response();
     let headers = res.headers_mut();
@@ -3581,6 +3606,17 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
+    /// Statistics on the link page go through the building block only:
+    /// "Like" when switched on, "Gespeichert" on a download, nothing else.
+    #[test]
+    fn link_page_events() {
+        assert!(RECIPIENT_PAGE.contains(r#"if (liked && window.hp) hp.track("Like");"#));
+        assert!(RECIPIENT_PAGE.contains(r#"if (window.hp) hp.track("Gespeichert");"#));
+        assert_eq!(RECIPIENT_PAGE.matches("hp.track(").count(), 2);
+        // The two script lines come first in <head>, before any page script
+        assert!(RECIPIENT_PAGE.find("{{UMAMI}}") < RECIPIENT_PAGE.find("<script>"));
+    }
+
     #[test]
     fn link_titles() {
         // Trimmed and at most TITLE_MAX characters (counted as characters, not bytes)
@@ -3635,6 +3671,19 @@ mod tests {
         }
         let (status, _) = call(public(), "GET", "/face-timelapses/favicon.svg").await;
         assert_eq!(status, StatusCode::OK);
+        // The statistics building block, unchanged, under the links prefix
+        for path in ["/face-timelapses/hp-umami.js", "/hp-umami.js"] {
+            let res = public()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+            assert!(res.headers()[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("text/javascript"));
+            assert_eq!(body_text(res).await, crate::web::analytics::HP_UMAMI_JS);
+        }
         // The base address: its own hint, with the event reason "basis"
         for path in ["/", "/face-timelapses/", "/face-timelapses"] {
             let (status, body) = call(public(), "GET", path).await;
@@ -4560,7 +4609,10 @@ mod tests {
         let json = serde_json::to_value(listed(&d, None, "", "https://ft.example.com")).unwrap();
         assert_eq!(json["downloads"], 3);
         assert_eq!(json["downloadDays"][0]["downloads"], 3);
-        assert_eq!(json["downloadDays"][1]["date"], (today - Duration::days(2)).to_string());
+        assert_eq!(
+            json["downloadDays"][1]["date"],
+            (today - Duration::days(2)).to_string()
+        );
         let mut p = s;
         p.photos = true;
         let json = serde_json::to_value(listed(&p, None, "", "https://ft.example.com")).unwrap();

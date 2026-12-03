@@ -167,6 +167,19 @@ pub async fn run_job(
         }
     }
 
+    // Jobs hub: the run, before the job slot is free for the next work
+    let failed = result
+        .as_ref()
+        .err()
+        .map(|e| e.user_message())
+        .unwrap_or_default();
+    let outcome = match &result {
+        Ok(_) => crate::web::jobs::Outcome::Done,
+        Err(Error::Cancelled) => crate::web::jobs::Outcome::Cancelled,
+        Err(_) => crate::web::jobs::Outcome::Failed(&failed),
+    };
+    crate::web::jobs::finish(&state, &final_progress, outcome);
+
     match result {
         Ok(output_path) => {
             state

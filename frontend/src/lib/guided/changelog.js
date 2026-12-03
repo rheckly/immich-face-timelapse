@@ -11,6 +11,31 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.33',
+    released: false,
+    changes: [
+      { type: 'NEW', de: `Statistik mit Umami über den gemeinsamen Baustein hp-umami.js aller Marken: Er kommt vom eigenen Server (/hp-umami.js, auf dem Link-Port auch unter dem Präfix) und steht vor dem Tracker, der über data-before-send="hpSend" jede Meldung durch ihn schickt. Gemeldet werden nur feste Pfade ohne Titel, mit dem Tag face-timelapse, auf Link-Seiten ohne Herkunft.`, en: `Statistics with Umami through the shared building block hp-umami.js of all brands: it comes from our own server (/hp-umami.js, on the link port also under the prefix) and sits before the tracker, which sends every report through it with data-before-send="hpSend". Only fixed paths are reported, without title, with the tag face-timelapse, on link pages without referrer.` },
+      { type: 'NEW', de: `Neue Ereignisse in der App: «Erstellt», wenn ein Face-Timelapse fertig ist, «Geteilt» beim Erstellen eines Links (art link) und beim Herunterladen des QR-Codes (art qr), «Gespeichert» beim Herunterladen des Videos, jeweils mit quelle app. Auf der Link-Seite zählen «Like» (nur beim Einschalten) und «Gespeichert» beim Download.`, en: `New events in the app: "Erstellt" when a timelapse is finished, "Geteilt" when a link is created (art link) and when the QR code is downloaded (art qr), "Gespeichert" when the video is downloaded, each with quelle app. On the link page "Like" (only when switched on) and "Gespeichert" on a download count.` },
+      { type: 'NEW', de: `Neue Variable UMAMI_DOMAINS (optional, durch Komma getrennt): Nur Besuche auf diesen Hosts zählen, Tests und Testumgebungen nicht.`, en: `New variable UMAMI_DOMAINS (optional, comma separated): only visits on these hosts count, tests and test setups do not.` },
+      { type: 'CHG', de: `Die App meldet ihre Bereiche als /app/<panel> (/app/start ohne Panel, /app/klassisch in der klassischen Ansicht), Link-Seiten als /link/ und Hinweisseiten als /link/hinweis statt <präfix>/. Ein gesperrter Passwort-Link meldet den Grund «gesperrt» statt «passwort».`, en: `The app reports its areas as /app/<panel> (/app/start without a panel, /app/klassisch in the classic view), link pages as /link/ and hint pages as /link/hinweis instead of <prefix>/. A locked password link reports the reason "gesperrt" instead of "passwort".` },
+    ],
+  },
+  {
+    version: '1.0.32',
+    released: false,
+    changes: [
+      { type: 'NEW', de: `Schnittstelle für den Jobs-Hub in Smart Albums (Vertrag api 1): GET /api/internal/jobs meldet den Job «render» (Timelapse/Video, extern, ohne Takt) mit Status running, ok oder error und dem letzten Lauf sowie das laufende Werk (Face-Timelapse oder Video) mit Fortschritt, Start und Abbrechen als Auftrag in der Warteschlange, GET /api/internal/jobs/runs liefert die letzten Läufe mit Dauer, Ergebnis und Einzelheiten, POST /api/internal/queue/{id}/cancel bricht das Werk ab. Nur auf dem App-Port und mit dem Schlüssel SHARES_API_KEY wie die Link-Liste; ohne Variable gibt es die Routen nicht. Jedes fertige, abgebrochene oder fehlgeschlagene Werk steht in job-runs.jsonl neben config.toml (die letzten 300), ohne Pfade und Adressen.`, en: `Interface for the jobs hub in Smart Albums (contract api 1): GET /api/internal/jobs reports the job "render" (timelapse/video, external, no beat) with status running, ok or error and the last run, plus the running work (timelapse or video) with progress, start and cancel as an order in the queue, GET /api/internal/jobs/runs delivers the last runs with duration, result and details, POST /api/internal/queue/{id}/cancel cancels the work. Only on the app port and with the key SHARES_API_KEY like the link list; without the variable the routes do not exist. Every finished, cancelled or failed work is written to job-runs.jsonl next to config.toml (the last 300), without paths and addresses.` },
+    ],
+  },
+  {
+    version: '1.0.31',
+    released: false,
+    changes: [
+      { type: 'NEW', de: `Musik vorhören wie in Reels: Jeder Titel im Panel «Musik» hat ▶. Während ein Titel spielt, stehen «Spielt: Name» und der Player oben über der Liste und scrollen nicht mit. Der ▶ der spielenden Zeile ist gefüllt in der Akzentfarbe und stoppt und blendet den Player aus, ein anderer ▶ wechselt; es spielt immer nur ein Titel. Neu GET /api/music/{name} hinter dem Login, mit derselben Namensprüfung wie beim Hochladen und mit Spulen.`, en: `Preview music as in Reels: every track in the "Music" panel has ▶. While a track plays, "Playing: name" and the player sit at the top above the list and do not scroll with it. The ▶ of the playing row is filled in the accent colour and stops and hides the player, another ▶ switches; only one track plays at a time. New GET /api/music/{name} behind the login, with the same name check as the upload and with seeking.` },
+      { type: 'CHG', de: `Panel «Musik» aufgebaut wie der Musikordner in Reels: oben «Titel suchen» und «Aktualisieren», pro Titel eine Zeile mit Rahmen (Häkchen, Platznummer bei mehreren gewählten, Name, Dauer, ▶), unten «Titel hochladen» und ein Satz, woher die Titel kommen und welche Formate gehen. Anzahlen heissen «Titel» statt «Stück». Während die Liste lädt, steht «Lädt …» statt «Musikordner nicht gefunden». Der Hinweis unten nennt keine falsche Schrittnummer mehr («stellst du links ein»).`, en: `Panel "Music" laid out like the music folder in Reels: "Search tracks" and "Refresh" at the top, one framed row per track (tick, position number when several are picked, name, duration, ▶), "Upload a track" at the bottom and a sentence on where the tracks come from and which formats work. While the list loads it says "Loading …" instead of "Music folder not found". The note at the bottom no longer names a wrong step number ("set on the left").` },
+    ],
+  },
+  {
     version: '1.0.30',
     released: false,
     changes: [

@@ -1,0 +1,12 @@
+{
+  "name": "immich-face-timelapse-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Browser tests against a running server (see README.md in this folder)",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.50.1"
+  }
+}

@@ -13,6 +13,7 @@
   import SettingsPanel from './lib/components/SettingsPanel.svelte';
   import { sanitizeFolderName } from './lib/utils.js';
   import { STORAGE_KEYS, WS, JOB_STATUS, API } from './lib/constants.js';
+  import { hpTrack } from './lib/umami.js';
 
   // Load persisted state from localStorage
   function loadPersistedPersonId() {
@@ -189,6 +190,7 @@
         if (data.status === JOB_STATUS.completed || data.status === JOB_STATUS.cancelled || data.status === JOB_STATUS.error) {
           if (previousStatus === JOB_STATUS.running || previousStatus === JOB_STATUS.compiling || previousStatus === JOB_STATUS.cancelling) {
             loadOutputFolders();
+            if (data.status === JOB_STATUS.completed) hpTrack('Erstellt', { quelle: 'app' });
           }
         }
       } catch (e) {

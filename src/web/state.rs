@@ -241,6 +241,9 @@ pub struct AppState {
 
     /// Source of the job ids.
     next_job_id: Arc<AtomicU64>,
+
+    /// The work that holds the job slot, or held it last (jobs hub).
+    run: Arc<StdRwLock<Option<crate::web::jobs::RunStart>>>,
 }
 
 impl AppState {
@@ -253,7 +256,18 @@ impl AppState {
             progress_tx,
             cancel_token: Arc::new(RwLock::new(None)),
             next_job_id: Arc::new(AtomicU64::new(1)),
+            run: Arc::new(StdRwLock::new(None)),
         }
+    }
+
+    /// The work that holds the job slot, or held it last.
+    pub fn run_start(&self) -> Option<crate::web::jobs::RunStart> {
+        self.run.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Notes the work that just took the job slot.
+    pub fn set_run_start(&self, start: crate::web::jobs::RunStart) {
+        *self.run.write().unwrap_or_else(|e| e.into_inner()) = Some(start);
     }
 
     /// Update progress and broadcast to all listeners.
