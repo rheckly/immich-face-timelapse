@@ -188,7 +188,7 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
 
-    const SHA256: &str = "0b4ed247bb8159e718d3b76d0d934e5f365f0a5a33835bdc5f4fbfaad468d630";
+    const SHA256: &str = "7f28adbeea75e6ef7621a691b8a605e76754db70530bb6b2d11ba45718ef4486";
 
     fn u(domains: Option<&str>) -> Umami {
         from_values(
