@@ -19,7 +19,7 @@
 //!
 //! Smart Albums reads all links via `GET /api/internal/shares` on the main
 //! port (never the share port), protected by the stack variable
-//! `SMART_HUB_API_KEY` (old name `SHARES_API_KEY`, see [`internal_shares`]), may revoke one with
+//! `SMART_HUB_API_KEY` (see [`internal_shares`]), may revoke one with
 //! `DELETE /api/internal/shares/<id>` (see [`internal_revoke`]) and change
 //! validity, download and the switch "Aktiv" with
 //! `PATCH /api/internal/shares/<id>` (see [`internal_change`], design
@@ -647,58 +647,27 @@ pub fn api_routes() -> Router<AppState> {
 }
 
 /// Stack variable with the key of the internal API for the Smart hub (link
-/// list, jobs hub). The only place where the name is resolved.
+/// list, jobs hub, protocol). The only place where the name is resolved; the
+/// former name is no longer read (decision 161, phase 3).
 const ENV_API_KEY: &str = "SMART_HUB_API_KEY";
-/// Old name of the same key, still read as a fallback until all stacks use
-/// the new one (phase 1 of the rename; remove in phase 3).
-const ENV_API_KEY_OLD: &str = "SHARES_API_KEY";
 
-/// Where the key comes from.
-#[derive(Debug, PartialEq, Clone, Copy)]
-enum KeySource {
-    New,
-    Old,
-    Missing,
+/// The trimmed key, empty when unset or blank.
+fn resolve_key(new: Option<String>) -> String {
+    new.map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
-/// The key from the new name, else from the old one. When both are set and
-/// differ, the new one wins and the third value is `true` (for a warning).
-fn resolve_key(new: Option<String>, old: Option<String>) -> (String, KeySource, bool) {
-    let set = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    match (set(new), set(old)) {
-        (Some(n), o) => {
-            let differ = o.is_some_and(|o| o != n);
-            (n, KeySource::New, differ)
-        }
-        (None, Some(o)) => (o, KeySource::Old, false),
-        (None, None) => (String::new(), KeySource::Missing, false),
-    }
+fn key_from_env() -> String {
+    resolve_key(std::env::var(ENV_API_KEY).ok())
 }
 
-fn key_from_env() -> (String, KeySource, bool) {
-    resolve_key(
-        std::env::var(ENV_API_KEY).ok(),
-        std::env::var(ENV_API_KEY_OLD).ok(),
-    )
-}
-
-/// Start line without values: which name the key comes from.
+/// Start line without values: whether the key is set.
 pub fn log_api_key_source() {
-    let (_, source, differ) = key_from_env();
-    let what = match source {
-        KeySource::New => "neu",
-        KeySource::Old => "alt (veraltet)",
-        KeySource::Missing => "fehlt",
+    let what = if key_from_env().is_empty() {
+        "fehlt"
+    } else {
+        "neu"
     };
     tracing::info!("{ENV_API_KEY}: {what}");
-    if source == KeySource::Old {
-        tracing::warn!("{ENV_API_KEY_OLD} is deprecated, please rename it to {ENV_API_KEY}");
-    }
-    if differ {
-        tracing::warn!(
-            "{ENV_API_KEY} and {ENV_API_KEY_OLD} are both set and differ; {ENV_API_KEY} is used"
-        );
-    }
 }
 
 /// What the key check of the link list says.
@@ -748,7 +717,7 @@ pub(crate) fn key_refusal(configured: &str, headers: &HeaderMap) -> Option<Respo
 }
 
 pub(crate) fn configured_key() -> String {
-    key_from_env().0
+    key_from_env()
 }
 
 /// One link in the list for Smart Albums (docs/shares-api.md there).
@@ -3782,39 +3751,19 @@ mod tests {
 
     #[test]
     fn api_key_only_new_name() {
-        let (key, source, differ) = resolve_key(Some(" neu ".into()), None);
-        assert_eq!(
-            (key.as_str(), source, differ),
-            ("neu", KeySource::New, false)
-        );
+        assert_eq!(resolve_key(Some(" neu ".into())), "neu");
+        assert_eq!(resolve_key(Some("  ".into())), "");
+        assert_eq!(resolve_key(None), "");
     }
 
     #[test]
-    fn api_key_only_old_name() {
-        let (key, source, differ) = resolve_key(None, Some("alt".into()));
-        assert_eq!(
-            (key.as_str(), source, differ),
-            ("alt", KeySource::Old, false)
-        );
-        // An empty new name does not hide the old one
-        let (key, source, _) = resolve_key(Some("  ".into()), Some("alt".into()));
-        assert_eq!((key.as_str(), source), ("alt", KeySource::Old));
-    }
-
-    #[test]
-    fn api_key_both_names() {
-        let (key, source, differ) = resolve_key(Some("neu".into()), Some("alt".into()));
-        assert_eq!(
-            (key.as_str(), source, differ),
-            ("neu", KeySource::New, true)
-        );
-        let (key, source, differ) = resolve_key(Some("same".into()), Some("same".into()));
-        assert_eq!(
-            (key.as_str(), source, differ),
-            ("same", KeySource::New, false)
-        );
-        let (key, source, _) = resolve_key(None, None);
-        assert_eq!((key.as_str(), source), ("", KeySource::Missing));
+    fn api_key_old_name_alone_gives_no_key() {
+        // Only the former name set: it is no longer read
+        let old = concat!("SHARES", "_API_KEY");
+        std::env::remove_var(ENV_API_KEY);
+        std::env::set_var(old, "alt");
+        assert_eq!(key_from_env(), "");
+        std::env::remove_var(old);
     }
 
     #[test]

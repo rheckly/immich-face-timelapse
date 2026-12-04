@@ -11,6 +11,14 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.35',
+    released: false,
+    changes: [
+      { type: 'CHG', de: `Der Schlüssel der internen Schnittstelle heisst nur noch SMART_HUB_API_KEY; der frühere Name SHARES_API_KEY wird nicht mehr gelesen. Das Startlog sagt «SMART_HUB_API_KEY: neu» oder «fehlt», ohne Werte.`, en: `The key of the internal interface is only SMART_HUB_API_KEY now; the former name SHARES_API_KEY is no longer read. The start log says "SMART_HUB_API_KEY: neu" or "fehlt", without values.` },
+      { type: 'NEW', de: `Protokoll für Smart Albums (Vertrag api 1): GET /api/internal/protocol?n=&since= liefert das Protokoll als deutsche Sätze, die neusten zuerst, dazu das Ende jedes Laufs (fertig oder Fehler). Wer: der Name in der App, sonst «Smart Albums», «Gast» oder «System». Ohne Link-Codes, eingetippte Namen und Adressen. Nur auf dem App-Port mit dem Schlüssel SMART_HUB_API_KEY wie die Jobs-Schnittstelle.`, en: `Protocol for Smart Albums (contract api 1): GET /api/internal/protocol?n=&since= delivers the protocol as German sentences, newest first, plus the end of every run (done or error). Who: the name in the app, else "Smart Albums", "Gast" or "System". Without link codes, typed names and addresses. Only on the app port with the key SMART_HUB_API_KEY like the jobs interface.` },
+    ],
+  },
+  {
     version: '1.0.34',
     released: false,
     changes: [

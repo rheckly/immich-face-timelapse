@@ -13,6 +13,8 @@
 //! - `GET /api/internal/jobs`: state from memory only, nothing is measured
 //! - `GET /api/internal/jobs/runs?job=&n=`: runs, newest first
 //! - `POST /api/internal/queue/{id}/cancel`: 202, 404 or 409
+//! - `GET /api/internal/protocol?n=&since=`: the protocol as German
+//!   sentences plus the run ends, newest first (see [`crate::web::protocol`])
 
 use crate::web::shares::{configured_key, key_refusal};
 use crate::web::{AppState, JobStatus, Progress};
@@ -155,6 +157,11 @@ impl RunLog {
     pub fn last(&self, job: &str) -> Option<Value> {
         let runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
         runs.iter().rev().find(|r| r["job"] == job).cloned()
+    }
+
+    /// All runs, oldest first.
+    pub fn all(&self) -> Vec<Value> {
+        self.runs.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// `{runs: [...]}`, newest first, only of `job` when it is not empty.
@@ -395,6 +402,63 @@ pub fn routes() -> Router<AppState> {
         .route("/api/internal/jobs", get(internal_jobs))
         .route("/api/internal/jobs/runs", get(internal_runs))
         .route("/api/internal/queue/{id}/cancel", post(internal_cancel))
+        .route("/api/internal/protocol", get(internal_protocol))
+}
+
+/// Entries in `GET /api/internal/protocol` (default and most).
+const PROTOCOL_N: usize = 200;
+const PROTOCOL_MAX: usize = 1000;
+
+#[derive(Deserialize, Default)]
+struct ProtocolQuery {
+    n: Option<String>,
+    since: Option<String>,
+}
+
+async fn internal_protocol(headers: HeaderMap, Query(q): Query<ProtocolQuery>) -> Response {
+    let runs = RUNS.get().map(RunLog::all).unwrap_or_default();
+    protocol_answer(
+        &configured_key(),
+        &headers,
+        &q,
+        &crate::web::protocol::snapshot(),
+        &runs,
+    )
+}
+
+fn protocol_answer(
+    key: &str,
+    headers: &HeaderMap,
+    q: &ProtocolQuery,
+    log: &[crate::web::protocol::Entry],
+    runs: &[Value],
+) -> Response {
+    if let Some(refused) = key_refusal(key, headers) {
+        return refused;
+    }
+    let bad = |msg: &str| (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response();
+    let n = match q.n.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => PROTOCOL_N,
+        Some(s) => match s.parse::<i64>() {
+            Ok(v) => v.clamp(1, PROTOCOL_MAX as i64) as usize,
+            Err(_) => return bad("n: number from 1 to 1000"),
+        },
+    };
+    let since = match q.since.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(s) => match DateTime::parse_from_rfc3339(s) {
+            Ok(t) => Some(t),
+            Err(_) => return bad("since: ISO time with zone"),
+        },
+    };
+    Json(json!({
+        "api": API,
+        "brand": BRAND,
+        "instance": "app",
+        "version": crate::web::VersionInfo::current().version,
+        "entries": crate::web::protocol::hub_entries(log, runs, n, since),
+    }))
+    .into_response()
 }
 
 async fn internal_jobs(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -847,5 +911,55 @@ mod tests {
         assert_eq!(runs_n(Some("999")), Some(300));
         assert_eq!(runs_n(Some("5")), Some(5));
         assert_eq!(runs_n(Some("abc")), None);
+    }
+
+    #[tokio::test]
+    async fn protocol_route_follows_the_contract() {
+        let none = HeaderMap::new();
+        let q = ProtocolQuery::default();
+        let log = vec![crate::web::protocol::Entry {
+            when: "2026-12-04T10:00:00+01:00".into(),
+            role: "smart".into(),
+            who: "Smart Albums".into(),
+            what: "runCancel".into(),
+            item: Some("Anna".into()),
+            id: None,
+            vars: None,
+        }];
+        assert_eq!(
+            protocol_answer("", &bearer("x"), &q, &log, &[]).status(),
+            StatusCode::NOT_FOUND
+        );
+        for h in [&none, &bearer("wrong")] {
+            assert_eq!(
+                protocol_answer("k", h, &q, &log, &[]).status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        let res = protocol_answer("k", &bearer("k"), &q, &log, &[]);
+        assert_eq!(res.status(), StatusCode::OK);
+        let v = body(res).await;
+        assert_eq!(v["api"], 1);
+        assert_eq!(v["brand"], BRAND);
+        assert_eq!(v["instance"], "app");
+        assert!(v["version"].is_string());
+        assert_eq!(v["entries"][0]["who"], "Smart Albums");
+        assert_eq!(v["entries"][0]["what"], "Face-Timelapse abgebrochen: Anna");
+        for (n, since) in [(Some("x"), None), (None, Some("gestern"))] {
+            let bad = ProtocolQuery {
+                n: n.map(str::to_string),
+                since: since.map(str::to_string),
+            };
+            assert_eq!(
+                protocol_answer("k", &bearer("k"), &bad, &log, &[]).status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let later = ProtocolQuery {
+            n: Some("5000".into()),
+            since: Some("2026-12-04T10:00:00+01:00".into()),
+        };
+        let v = body(protocol_answer("k", &bearer("k"), &later, &log, &[])).await;
+        assert_eq!(v["entries"], json!([]));
     }
 }

@@ -415,6 +415,7 @@ fn is_public(path: &str) -> bool {
             | "/api/auth/session"
             | "/api/internal/shares" // own key instead of a login (web::shares)
             | "/api/internal/jobs" // jobs hub, same key (web::jobs)
+            | "/api/internal/protocol" // protocol for the hub, same key
     ) || path.starts_with("/api/internal/shares/") // revoking, same key
         || path.starts_with("/api/internal/jobs/")
         || path.starts_with("/api/internal/queue/")
