@@ -172,7 +172,7 @@ e.g. `"5002:5000"`, if the original already uses 5000.
 | `IMMICH_URL` | yes | Address of Immich as reachable from the container, e.g. `http://immich-server:2283`. The older name `IMMICH_BASE_URL` still works when `IMMICH_URL` is not set |
 | `MUSIC_DIR` | no | Music folder inside the container (default `/app/music`) |
 | `SHARE_PORT` | no | Port of the public share listener (default `5001`) |
-| `SHARES_API_KEY` | no | Key for the link list `GET /api/internal/shares` (see Sharing); without it the list does not exist |
+| `SMART_HUB_API_KEY` | no | Key of the internal API for the Smart hub: link list `GET /api/internal/shares` (see Sharing) and jobs hub `/api/internal/jobs`; without it these routes do not exist. The old name `SHARES_API_KEY` is still read when the new one is not set (deprecated; when both are set and differ, the new one wins with a warning in the log). At start the log says `SMART_HUB_API_KEY: neu`, `alt (veraltet)` or `fehlt`, without values |
 | `SHARE_PUBLIC_URL` | no | Default public address of shared links, with path, e.g. `https://links.example.com/face-timelapses` (a value saved under Settings wins) |
 | `SMARTALBUMS_URL` | no | Immich Smart Albums address, enables the "Shared with" source |
 | `CONNECT_KEY` | no | Connect key of Immich Smart Albums (sent as `X-Connect-Key`) |
@@ -253,8 +253,8 @@ path. Links of the older form `/s/<code>` (up to version 1.0.9) are no longer se
 `SHARE_PUBLIC_URL` is only the default: the field under Settings shows it with the note "Default from the stack", a
 value saved there replaces it, and emptying the field brings the default back.
 
-**Link list for other apps.** With the variable `SHARES_API_KEY` set, the web interface port (5000, never the share
-port) answers `GET /api/internal/shares` with header `Authorization: Bearer <SHARES_API_KEY>`: all links, newest
+**Link list for other apps.** With the variable `SMART_HUB_API_KEY` set (old name `SHARES_API_KEY`), the web interface port (5000, never the share
+port) answers `GET /api/internal/shares` with header `Authorization: Bearer <SMART_HUB_API_KEY>`: all links, newest
 first, expired ones included, as JSON `{source, version, shares: [{id, title, url, item, person, created, validFrom,
 expires, protected, views, viewDays, preview, open, revocable, actions, active, offSince, download}]}`. Immich Smart Albums uses it for its overview of shared links.
 `source` is the id from the family register (`timelapse`), `open` opens the timelapse in the app (`/?open=<folder>`).

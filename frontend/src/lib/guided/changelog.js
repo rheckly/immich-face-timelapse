@@ -11,6 +11,13 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.34',
+    released: false,
+    changes: [
+      { type: 'CHG', de: `Die Stack-Variable SHARES_API_KEY heisst neu SMART_HUB_API_KEY (Schlüssel für Link-Liste und Jobs-Hub von Smart Albums). Der alte Name gilt vorerst weiter, wenn der neue fehlt; sind beide gesetzt und verschieden, gilt der neue und das Log warnt. Beim Start steht im Log ohne Werte «SMART_HUB_API_KEY: neu», «alt (veraltet)» oder «fehlt».`, en: `The stack variable SHARES_API_KEY is now called SMART_HUB_API_KEY (key for the link list and the jobs hub of Smart Albums). The old name still works for now when the new one is missing; when both are set and differ, the new one wins and the log warns. At start the log says, without values, "SMART_HUB_API_KEY: neu", "alt (veraltet)" or "fehlt".` },
+    ],
+  },
+  {
     version: '1.0.33',
     released: false,
     changes: [

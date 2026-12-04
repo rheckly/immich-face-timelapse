@@ -8,7 +8,7 @@
 //! (the last [`RUNS_KEEP`]).
 //!
 //! Routes on the app port, never on the share port, with
-//! `Authorization: Bearer <SHARES_API_KEY>` like `/api/internal/shares`
+//! `Authorization: Bearer <SMART_HUB_API_KEY>` like `/api/internal/shares`
 //! (404 without the variable, 401 for a missing or wrong key):
 //! - `GET /api/internal/jobs`: state from memory only, nothing is measured
 //! - `GET /api/internal/jobs/runs?job=&n=`: runs, newest first

@@ -78,6 +78,9 @@ async fn main() -> anyhow::Result<()> {
         ),
     }
 
+    // Which name the key of the internal API comes from (no values)
+    web::shares::log_api_key_source();
+
     // Create application state
     let state = web::AppState::new(config);
 
