@@ -11,6 +11,13 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.36',
+    released: false,
+    changes: [
+      { type: 'CHG', de: `hp-umami.js neu aus Smart Albums übernommen (6c19fea): das Beispiel im Kopfkommentar ist neutral («marke» statt «mosaic»); nur Kommentar, der Code bleibt gleich.`, en: `hp-umami.js taken over again from Smart Albums (6c19fea): the example in the header comment is neutral ("marke" instead of "mosaic"); comment only, the code is unchanged.` },
+    ],
+  },
+  {
     version: '1.0.35',
     released: false,
     changes: [

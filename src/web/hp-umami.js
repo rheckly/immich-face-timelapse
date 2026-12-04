@@ -2,8 +2,8 @@
  * Eine Quelle für alle Marken; Kopien bleiben byte-gleich, Änderungen nur über Smart Albums.
  *
  * Einbinden (vor dem Umami-Skript, gleiche Herkunft, damit script-src 'self' reicht):
- *   <script src="/hp-umami.js" data-brand="mosaic" data-path="/link/"></script>
- *   <script defer src="https://<umami-host>/hp.js" data-website-id="…" data-tag="mosaic"
+ *   <script src="/hp-umami.js" data-brand="marke" data-path="/link/"></script>
+ *   <script defer src="https://<umami-host>/hp.js" data-website-id="…" data-tag="marke"
  *           data-before-send="hpSend" data-exclude-search="true" data-domains="…"></script>
  *
  * data-path: der gemeldete Pfad (/app/<bereich>, /kiosk/, /kiosk/<schritt>, /link/, /link/hinweis, /galerie/, /galerie/foto).
