@@ -573,6 +573,7 @@
 }
 .guided .jobsArea { min-width: 0; }
 @media (max-width: 860px) {
-  .guided { --hpj-bottom: 12px; } /* phone: 12px from the screen edge at the bottom like at the top (after the desktop value above) */
-  .guided .jobsArea { position: fixed; inset: 0; z-index: 40; overflow: auto; background: var(--bg); padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)); }
+  /* phone (K6, GD soll-definition O11): the blade fills the screen without margin, border or radius, like the administration (after the desktop values above) */
+  .guided { --hpj-top: 0px; --hpj-bottom: 0px; --hpj-sticky: 0px; --hpj-blade-border: 0; --hpj-blade-radius: 0px; }
+  .guided .jobsArea { position: fixed; inset: 0; z-index: 40; overflow: auto; background: var(--bg); padding: env(safe-area-inset-top, 0px) 0px env(safe-area-inset-bottom, 0px); }
 }

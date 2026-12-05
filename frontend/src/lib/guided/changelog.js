@@ -11,6 +11,14 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.38',
+    date: '2026-12-05',
+    released: true,
+    changes: [
+      { type: 'CHG', de: `Auf dem Handy füllen die Blades «Jobs», «Monitor» und das Detail den ganzen Bildschirm, ohne Rand, Rahmen und runde Ecken, gleich wie die Administration.`, en: `On the phone the blades "Jobs", "Monitor" and the detail fill the whole screen, without margin, border or rounded corners, like the administration.` },
+    ],
+  },
+  {
     version: '1.0.37',
     date: '2026-12-05',
     released: true,
