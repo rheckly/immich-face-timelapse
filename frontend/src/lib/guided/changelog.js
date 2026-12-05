@@ -11,6 +11,14 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.39',
+    date: '2026-12-05',
+    released: true,
+    changes: [
+      { type: 'CHG', de: `Zwei Jobs-Blades nebeneinander haben den Abstand und die Trennlinie aus dem gemeinsamen Baustein (hp-jobs.css aus Smart Albums 674e68e, byte-gleich); auf dem Handy bleibt das Blade ohne Linie am linken Rand.`, en: `Two jobs blades side by side have the gap and the separator line of the shared building block (hp-jobs.css from Smart Albums 674e68e, byte-equal); on the phone the blade stays without a line on the left edge.` },
+    ],
+  },
+  {
     version: '1.0.38',
     date: '2026-12-05',
     released: true,

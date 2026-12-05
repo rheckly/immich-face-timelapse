@@ -1,6 +1,8 @@
 /* hp-jobs.css – Aussehen zu hp-jobs.js (Box «Jobs», Blades Jobs/Monitor/Job-Detail).
  * Gemeinsamer Baustein aller Marken; Kopien bleiben byte-gleich, Änderungen nur über Smart Albums.
  * Nutzt die Tokens der Marke; fehlende (--warn, --soft) haben hier einen Rückfall. Alle Klassen mit hpj-.
+ * Längen-Variablen der Marke (--hpj-top, --hpj-bottom, --hpj-sticky, --hpj-gap …) immer mit Einheit setzen, auch 0 als 0px:
+ * in calc() macht eine Zahl ohne Einheit die ganze Höhe ungültig, das Blade ist dann nur so hoch wie sein Inhalt.
  */
 .hpj,.hpj-box{
   --hpj-bg:var(--bg,#f4f4f2);--hpj-card:var(--card,#fff);--hpj-text:var(--text,#23272b);--hpj-muted:var(--muted,#667);
@@ -24,7 +26,10 @@
 .hpj-path{font-size:12px;display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin:0 0 2px;font-weight:400}
 /* Pfad im Blade-Kopf: eigene Zeile über ‹ Titel ✕ (flex-basis 100%), damit ‹ und ✕ auf der Titelzeile sitzen und beim Wechsel Ebene 1 → 2 nicht springen */
 .hpj-bhd>.hpj-path{flex:0 0 100%;min-width:0}
-.hpj-blades{display:flex;gap:12px;align-items:flex-start;min-width:0}
+.hpj-blades{display:flex;gap:var(--hpj-gap,12px);align-items:flex-start;min-width:0}
+/* Marke: --hpj-gap (Abstand zwischen zwei Blades, Vorgabe 12px). Bei --hpj-gap:0px trennt die linke Linie des zweiten Blades;
+   --hpj-sep (Vorgabe 1px solid var(--hpj-line), gleich wie der Blade-Rahmen) gilt immer für das zweite Blade, damit randlose Blades (Events) die Linie auch haben */
+.hpj-blade+.hpj-blade{border-left:var(--hpj-sep,1px solid var(--hpj-line))}
 .hpj-blade{background:var(--hpj-card);border:var(--hpj-blade-border,1px solid var(--hpj-line));border-radius:var(--hpj-blade-radius,8px);display:flex;flex-direction:column;min-width:0;width:440px;flex:none;margin:0;position:sticky;top:var(--hpj-sticky,12px);height:calc(100vh - var(--hpj-top,var(--paneTop,var(--top,12px))) - var(--hpj-bottom,16px));overflow:hidden}
 /* B6/B7 (Entscheid 179): Blade bildschirmhoch, Inhalt scrollt im Blade, Fussleiste «Fertig» klebt unten; --hpj-top = Höhe über dem Blade, Vorgabe --paneTop bzw. --top der Marke (gleich hoch wie ihre Panels); --hpj-sticky = Abstand oben beim Kleben (Vorgabe 12px, wie die Panels) */
 .hpj-blade.wide{width:auto;flex:1}
