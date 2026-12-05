@@ -17,6 +17,9 @@
  *     done: 'wide',                                      // Knopf «Fertig» über die ganze Breite (Puzzle, Mosaik); Vorgabe: klein rechts (Smart).
  *                                                        // Ausrichtung per CSS: --hpj-done-justify (Vorgabe flex-end)
  *     close: '×',                                        // Zeichen im Schliessen-Knopf wie im eigenen Panel-✕ der Marke; Vorgabe: «✕».
+ *     done: {wide: true, cls: 'btn'},                    // auch als Objekt: wide wie oben, cls = Klasse der Marke für den Knopf «Fertig».
+ *     path: false,                                       // Pfad «Start › Jobs» im Blade-Kopf weglassen, wenn die Marke ihn schon im Kopf zeigt; Vorgabe: klein über dem Titel.
+ *     fit: true,                                         // nur auf Wunsch: Baustein misst die Oberkante selbst; Vorgabe: Höhe aus --hpj-top bzw. --paneTop der Marke.
  *     readOnly: false,                                   // true: ohne Einplanung, Pausieren und Jetzt starten (Events)
  *     lang: 'de',                                        // 'de' oder 'en', auch als Funktion (() => aktuelleSprache, danach jobs.render()); Vorgabe: <html lang>
  *     onOpen() {}, onClose() {}, onChange(state) {},     // Navigation der Marke zeigen, verstecken, ausweichen lassen
@@ -458,8 +461,9 @@
       if (pz) parts.push(tr('{n} pausiert', {n: pz}));
       if (run) parts.push(run === 1 ? tr('1 läuft') : tr('{n} laufen', {n: run}));
       if (parts.length === 1 && all.length) parts.push(all.length === 1 ? tr('in Ordnung') : tr('alle in Ordnung'));
-      return brow('mon', 'Monitor', probSum(P) + ' · ' + plural(n, 'Quelle', 'Quellen'), top === 'mon') +
-        brow('jobs', 'Jobs', parts.join(' · '), top === 'jobs');
+      // gleiche B4-Karten wie die Zeile «Jobs» im Blade «Administration» (Entscheid 180)
+      return '<div class="hpj-arow hpj-hub">' + brow('mon', 'Monitor', probSum(P) + ' · ' + plural(n, 'Quelle', 'Quellen'), top === 'mon') +
+        brow('jobs', 'Jobs', parts.join(' · '), top === 'jobs') + '</div>';
     }
 
     // ---------------------------------------------------------- Monitor
@@ -787,16 +791,25 @@
     }
 
     // ---------------------------------------------------------- Blades
+    var BLADE_W = 440, BLADE_GAP = 12;  // gleich wie .hpj-blade{width} und .hpj-blades{gap} in hp-jobs.css
     function width() { return (o.blades && o.blades.clientWidth) || 1280; }
-    function blade(i, title, sub, body, wide, one) {
+    // Modus der Blades aus der Breite: ein Blade unter 2 × Blade-Breite + Lücke, schmale Monitor-Ansicht unter 600 px
+    function mode() { var w = width(); return (w < 2 * BLADE_W + BLADE_GAP ? 'one' : 'two') + (w < 600 ? '-narrow' : ''); }
+    var shown = '';  // Modus der zuletzt gezeichneten Blades
+    function blade(i, title, sub, body, wide, one, path) {
       // B6: eigenes Blade hat rechts «✕»; «‹» nur im Ein-Blade-Modus für den Schritt zurück im selben Blade (nicht auf der ersten Ebene)
       var up = one && i > 0;
+      // Option done: 'wide' oder {wide, cls}; cls gibt dem Knopf «Fertig» die Klasse der Marke (wie pane.cls)
+      var dn = o.done === 'wide' ? {wide: true} : (o.done && typeof o.done === 'object' ? o.done : {});
       var back = up ? '<button class="hpj-back" data-a="back" aria-label="' + tr('Zurück') + '">‹</button>' : '';
       var x = up ? '' : '<button class="hpj-x" data-a="close" data-v="' + i + '" aria-label="' + tr('Schliessen') + '">' + esc(o.close || '✕') + '</button>';
-      return '<section class="hpj-blade' + (wide ? ' wide' : '') + '" data-i="' + i + '" aria-label="' + esc(title) + '"><div class="hpj-bhd">' + back +
-        '<h2>' + esc(title) + (sub ? '<small>' + esc(sub) + '</small>' : '') + '</h2>' + x + '</div><div class="hpj-bb">' + body + '</div>' +
+      var h = '<h2>' + esc(title) + (sub ? '<small>' + esc(sub) + '</small>' : '') + '</h2>';
+      // Pfad steht klein über dem Titel im Blade-Kopf, damit die Oberkante gleich bleibt wie bei den Panels der Marke.
+      // Eigene Zeile im Kopf (umbrechendes Flex), ‹ Titel ✕ bleiben darunter auf einer Zeile und mittig zum Titel
+      return '<section class="hpj-blade' + (wide ? ' wide' : '') + '" data-i="' + i + '" aria-label="' + esc(title) + '"><div class="hpj-bhd">' + (path || '') + back +
+        h + x + '</div><div class="hpj-bb">' + body + '</div>' +
         // Fussleiste B7: «Fertig» schliesst das Blade, normaler Knopf (Entscheid 67, 179); im Vollbild per CSS aus
-        '<div class="hpj-ft doneRow' + (o.done === 'wide' ? ' hpj-ft--wide' : '') + '"><button data-a="close" data-v="' + i + '">' + tr('Fertig') + '</button></div></section>';
+        '<div class="hpj-ft doneRow' + (dn.wide ? ' hpj-ft--wide' : '') + '"><button' + (dn.cls ? ' class="hpj-own ' + esc(dn.cls) + '"' : '') + ' data-a="close" data-v="' + i + '">' + tr('Fertig') + '</button></div></section>';
     }
     function title(v) {
       if (v === 'mon') return tr('Monitor');
@@ -806,32 +819,35 @@
     function renderBlades() {
       var el = o.blades;
       if (!el) return;
-      if (!S.stack.length) { el.innerHTML = ''; return; }
-      var w = width(), one = w < 760, narrow = w < 600, cols = one ? 1 : 2;
+      if (!S.stack.length) { el.innerHTML = ''; shown = ''; return; }
+      // ein Blade, sobald zwei Blades nicht nebeneinander passen (2 × Blade-Breite + Lücke, wie in hp-jobs.css); sonst läuft die Seite quer über
+      var m = mode(), one = m.indexOf('one') === 0, narrow = m.indexOf('-narrow') > 0, cols = one ? 1 : 2;
+      shown = m;
       var keep = {};
       Array.prototype.forEach.call(el.querySelectorAll('.hpj-blade'), function (b) {
         var r = b.querySelector('.hpj-runs');
         keep[b.getAttribute('data-i')] = [b.querySelector('.hpj-bb').scrollTop, r ? r.scrollTop : 0];
       });
-      var from = Math.max(0, S.stack.length - cols), html = '';
-      for (var i = from; i < S.stack.length; i++) {
-        var v = S.stack[i];
-        if (v === 'hub') html += blade(i, tr('Jobs'), '', hubBody(), false, one);
-        else if (v === 'jobs') html += blade(i, tr('Jobs'), '', jobsBody(), false, one);
-        else if (v === 'mon') html += blade(i, tr('Monitor'), '', monBody(narrow), true, one);
-        else if (v === 'det') {
-          var s = src(S.sid), j = job(S.sid, S.key);
-          html += j ? blade(i, j.name, tr('Job · {s}', {s: s.name}), detailBody(s, j), false, one)
-            : blade(i, tr('Job'), '', '<p class="hpj-muted">' + tr('Diesen Job gibt es nicht mehr.') + '</p>', false, one);
-        }
-      }
-      var path = '';
-      if (from > 0) {
-        path = '<nav class="hpj-path" aria-label="' + tr('Pfad') + '"><span class="hpj-muted">' + tr('Pfad') + '</span><a href="#" data-a="start">' + tr('Start') + '</a>' + S.stack.map(function (v, i) {
-          return '<span class="hpj-muted">›</span>' + (i < from ? '<a href="#" data-a="path" data-v="' + i + '">' + esc(title(v)) + '</a>' : '<b>' + esc(title(v)) + '</b>');
+      var from = Math.max(0, S.stack.length - cols), html = '', path = '';
+      if (from > 0 && o.path !== false) {
+        path = '<nav class="hpj-path" aria-label="' + tr('Pfad') + '"><a href="#" data-a="start">' + tr('Start') + '</a>' + S.stack.map(function (v, i) {
+          // gleicher Titel zweimal hintereinander (Hub und Liste heissen beide «Jobs»): nur die tiefere Stufe zeigen
+          return i < from && !(i + 1 < from && title(S.stack[i + 1]) === title(v)) ? '<span class="hpj-muted">›</span><a href="#" data-a="path" data-v="' + i + '">' + esc(title(v)) + '</a>' : '';
         }).join('') + '</nav>';
       }
-      el.innerHTML = '<div class="hpj' + (one ? ' hpj--one' : '') + '">' + path + '<div class="hpj-blades">' + html + '</div></div>';
+      for (var i = from; i < S.stack.length; i++) {
+        var v = S.stack[i];
+        if (v === 'hub') html += blade(i, tr('Jobs'), '', hubBody(), false, one, i === from ? path : '');
+        else if (v === 'jobs') html += blade(i, tr('Jobs'), '', jobsBody(), false, one, i === from ? path : '');
+        else if (v === 'mon') html += blade(i, tr('Monitor'), '', monBody(narrow), true, one, i === from ? path : '');
+        else if (v === 'det') {
+          var s = src(S.sid), j = job(S.sid, S.key);
+          var pp = i === from ? path : '';
+          html += j ? blade(i, j.name, tr('Job · {s}', {s: s.name}), detailBody(s, j), false, one, pp)
+            : blade(i, tr('Job'), '', '<p class="hpj-muted">' + tr('Diesen Job gibt es nicht mehr.') + '</p>', false, one, pp);
+        }
+      }
+      el.innerHTML = '<div class="hpj' + (one ? ' hpj--one' : '') + '"><div class="hpj-blades">' + html + '</div></div>';
       Array.prototype.forEach.call(el.querySelectorAll('.hpj-blade'), function (b) {
         var k = keep[b.getAttribute('data-i')], r = b.querySelector('.hpj-runs');
         if (!k) return;
@@ -856,12 +872,16 @@
         });
       });
     }
-    function onResize() { fit(); axisFit(); }
-    // B6: Blade reicht bis zur Bildschirmunterkante. Setzt die Marke --hpj-top nicht, misst der Baustein
-    // die Oberkante der Blades selbst (höchstens 160 px, darunter hilft das Kleben beim Scrollen)
+    // Wechselt der Modus beim Ziehen des Fensters (über/unter 892 px oder 600 px), Blades neu zeichnen; sonst nur anpassen
+    function onResize() {
+      if (!dead && S.stack.length && o.blades && mode() !== shown) { renderBlades(); return; }
+      fit(); axisFit();
+    }
+    // B6: Blade so hoch wie die Panels der Marke (--hpj-top, sonst --paneTop). Nur mit Option fit misst der
+    // Baustein die Oberkante der Blades selbst (höchstens 160 px, darunter hilft das Kleben beim Scrollen)
     function fit() {
       var g = o.blades && o.blades.querySelector && o.blades.querySelector('.hpj-blades');
-      if (dead || !g || !g.getBoundingClientRect || !root.getComputedStyle) return;
+      if (dead || !o.fit || !g || !g.getBoundingClientRect || !root.getComputedStyle) return;
       if (root.getComputedStyle(o.blades).getPropertyValue('--hpj-top').trim()) return;
       var t = g.getBoundingClientRect().top + (root.scrollY || 0);
       g.style.setProperty('--hpj-top', Math.round(Math.min(160, Math.max(0, t))) + 'px');
@@ -966,6 +986,10 @@
     if (o.blades) { o.blades.addEventListener('click', onClick); o.blades.addEventListener('change', onChange); }
     if (root.document) root.document.addEventListener('fullscreenchange', function () { render(); });
     if (root.addEventListener) root.addEventListener('resize', onResize);
+    // Breite des Behälters ändert sich auch ohne Fenster-resize (z.B. Startspalte der Marke ein/aus): beobachten.
+    // Neu gezeichnet wird nur bei Moduswechsel (Anzahl Blades, ‹/✕ und Pfad hängen am Modus, eine Klasse allein reicht nicht)
+    var ro = root.ResizeObserver && o.blades ? new root.ResizeObserver(function () { onResize(); }) : null;
+    if (ro) ro.observe(o.blades);
     // B6: Esc schliesst das oberste Blade (nicht im Vollbild, nicht bei offenem Dialog, nicht wenn die Marke Esc schon behandelt hat)
     function onKey(e) {
       var d = root.document;
@@ -993,6 +1017,7 @@
         dead = true;
         if (timer) clearInterval(timer);
         if (root.removeEventListener) root.removeEventListener('resize', onResize);
+        if (ro) ro.disconnect();
         if (root.document && o.blades) root.document.removeEventListener('keydown', onKey);
         if (o.box) { o.box.removeEventListener('click', onClick); o.box.innerHTML = ''; }
         if (o.row) { o.row.removeEventListener('click', onClick); o.row.innerHTML = ''; }

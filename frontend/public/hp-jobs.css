@@ -10,7 +10,8 @@
 }
 .hpj{color:var(--hpj-text);display:flex;flex-direction:column;gap:8px;min-width:0}
 .hpj *,.hpj *::before,.hpj *::after{box-sizing:border-box}
-.hpj button,.hpj input,.hpj select{font:inherit;color:inherit;background:var(--hpj-card);border:1px solid var(--hpj-line);border-radius:5px;padding:5px 11px}
+/* .hpj-own: Knopf in der Form der Marke (done.cls), ohne Grundform von hp-jobs. :where() hält die Grundregel bei 0,1,1, sonst schlägt sie .hpj .hpj-x, .hpj .hpj-mt usw. (0,2,0) */
+.hpj button:where(:not(.hpj-own)),.hpj input,.hpj select{font:inherit;color:inherit;background:var(--hpj-card);border:1px solid var(--hpj-line);border-radius:5px;padding:5px 11px}
 .hpj button{cursor:pointer}.hpj button:disabled{opacity:.45;cursor:default}
 .hpj button.pri{background:var(--hpj-accent);color:var(--hpj-on-accent);border-color:var(--hpj-accent);font-weight:600}
 .hpj button:focus-visible,.hpj-box button:focus-visible{outline:2px solid var(--hpj-accent);outline-offset:1px}
@@ -20,19 +21,21 @@
 .hpj-box.sel{border-color:var(--hpj-accent)}
 
 /* Pfad und Blades */
-.hpj-path{font-size:13px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.hpj-path{font-size:12px;display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin:0 0 2px;font-weight:400}
+/* Pfad im Blade-Kopf: eigene Zeile über ‹ Titel ✕ (flex-basis 100%), damit ‹ und ✕ auf der Titelzeile sitzen und beim Wechsel Ebene 1 → 2 nicht springen */
+.hpj-bhd>.hpj-path{flex:0 0 100%;min-width:0}
 .hpj-blades{display:flex;gap:12px;align-items:flex-start;min-width:0}
-.hpj-blade{background:var(--hpj-card);border:1px solid var(--hpj-line);border-radius:8px;display:flex;flex-direction:column;min-width:0;width:440px;flex:none;position:sticky;top:12px;height:calc(100vh - var(--hpj-top,var(--top,80px)) - 16px);overflow:hidden}
-/* B6/B7 (Entscheid 179): Blade bildschirmhoch, Inhalt scrollt im Blade, Fussleiste «Fertig» klebt unten; --hpj-top = Höhe über dem Blade (Marke setzt sie, sonst misst hp-jobs.js) */
+.hpj-blade{background:var(--hpj-card);border:var(--hpj-blade-border,1px solid var(--hpj-line));border-radius:var(--hpj-blade-radius,8px);display:flex;flex-direction:column;min-width:0;width:440px;flex:none;margin:0;position:sticky;top:var(--hpj-sticky,12px);height:calc(100vh - var(--hpj-top,var(--paneTop,var(--top,12px))) - var(--hpj-bottom,16px));overflow:hidden}
+/* B6/B7 (Entscheid 179): Blade bildschirmhoch, Inhalt scrollt im Blade, Fussleiste «Fertig» klebt unten; --hpj-top = Höhe über dem Blade, Vorgabe --paneTop bzw. --top der Marke (gleich hoch wie ihre Panels); --hpj-sticky = Abstand oben beim Kleben (Vorgabe 12px, wie die Panels) */
 .hpj-blade.wide{width:auto;flex:1}
 .hpj--one .hpj-blade{width:100%;flex:1}
-.hpj-bhd{display:flex;align-items:center;gap:8px;padding:14px 16px 8px;border-bottom:1px solid var(--hpj-line)}
-.hpj-bhd h2{margin:0;font-size:18px;flex:1;min-width:0;overflow-wrap:anywhere}
+.hpj-bhd{display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;padding:var(--hpj-head-pad,14px 16px 8px);border-bottom:var(--hpj-head-line,1px solid var(--hpj-line))}
+.hpj .hpj-bhd h2{margin:0;font-size:var(--hpj-title-size,18px);font-weight:var(--hpj-title-weight,700);flex:1;min-width:0;overflow-wrap:anywhere}
 .hpj-bhd small{display:block;font-weight:400;font-size:13px;color:var(--hpj-muted)}
 /* ✕ und ‹ im Blade-Kopf: Grösse wie in der Marke über --hpj-close-size (Vorgabe 17px), Fläche über --hpj-close-box (Vorgabe 40px) */
-.hpj .hpj-x,.hpj .hpj-back{border:1px solid var(--hpj-line);border-radius:5px;background:var(--hpj-bg);font-size:var(--hpj-close-size,17px);min-width:var(--hpj-close-box,40px);min-height:var(--hpj-close-box,40px);padding:0}
+.hpj .hpj-x,.hpj .hpj-back{border:1px solid var(--hpj-line);border-radius:5px;background:var(--hpj-bg);font-size:var(--hpj-close-size,17px);width:var(--hpj-close-w,var(--hpj-close-box,40px));min-width:var(--hpj-close-w,var(--hpj-close-box,40px));min-height:var(--hpj-close-h,var(--hpj-close-box,40px));line-height:var(--hpj-close-lh,1);padding:0}
 .hpj-bb{padding:12px 16px;flex:1;min-width:0;min-height:0;overflow:auto}
-.hpj-ft{position:sticky;bottom:0;display:flex;gap:8px;align-items:center;justify-content:var(--hpj-done-justify,flex-end);flex-wrap:wrap;padding:10px 16px 12px;border-top:1px solid var(--hpj-line);background:var(--hpj-card)}
+.hpj-ft{position:sticky;bottom:0;display:flex;gap:8px;align-items:center;justify-content:var(--hpj-done-justify,flex-end);flex-wrap:wrap;padding:var(--hpj-ft-pad,10px 16px 12px);border-top:1px solid var(--hpj-line);background:var(--hpj-card)}
 /* Form «Fertig» je Marke: Vorgabe klein rechts (Smart); Option done:'wide' für breit (Puzzle, Mosaik); Ausrichtung über --hpj-done-justify */
 .hpj-ft--wide>button{flex:1 1 100%;width:100%}
 .hpj-blade:fullscreen{width:100%;height:100%;position:static;border-radius:0;overflow:auto;background:var(--hpj-bg)}.hpj-blade:fullscreen>.hpj-ft{display:none}
@@ -71,6 +74,12 @@
 .hpj-arow .hpj-brow:hover{border-color:var(--hpj-line)}
 @media (hover:hover){.hpj-arow .hpj-brow:not(.on):hover{border-color:color-mix(in srgb,var(--hpj-accent) 55%,var(--hpj-line))}}
 .hpj-arow .hpj-brow.on{border-color:var(--hpj-accent);background:color-mix(in srgb,var(--hpj-accent) 8%,var(--hpj-card))}
+.hpj-hub .hpj-brow+.hpj-brow{margin-top:8px} /* Blade «Jobs»: Monitor und Jobs als B4-Karten mit Abstand */
+/* Marke: --hpj-close-w / --hpj-close-h (Breite und Höhe von ✕ und ‹, beide gleich breit; Vorgabe je --hpj-close-box, sonst 40px) */
+/* Marke: --hpj-blade-border / --hpj-blade-radius (Rahmen und Radius des Blades, Vorgabe 1px solid var(--hpj-line) / 8px); randlose Schmal-Ansicht setzt die Marke selbst in ihrer Media-Regel */
+/* Marke: --hpj-close-lh (line-height von ✕ und ‹, Vorgabe 1; die Höhe kommt allein aus --hpj-close-h) */
+/* Marke: --hpj-head-pad (Polsterung des Blade-Kopfs, Vorgabe 14px 16px 8px, gleich wie der Panel-Kopf der Marke) */
+/* Marke: --hpj-bottom (Abstand unten, Vorgabe 16px, z. B. 12px in schmaler Spalte), --hpj-head-line (Linie unter dem Blade-Kopf, z. B. none), --hpj-ft-pad (Polsterung der Fusszeile «Fertig») */
 .hpj .paneBtn{padding:1px 9px;font-weight:600;border-radius:5px}
 
 /* Monitor: Kopf, Probleme, Kacheln */

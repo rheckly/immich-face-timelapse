@@ -11,6 +11,16 @@
 
 export const CHANGELOG = [
   {
+    version: '1.0.37',
+    date: '2026-12-05',
+    released: true,
+    changes: [
+      { type: 'CHG', de: `Jobs-Blades so hoch wie die eigenen Panels (GD B7, hp-jobs.js/hp-jobs.css aus Smart Albums neu übernommen, byte-gleich): «Jobs», «Monitor» und das Detail beginnen und enden auf der gleichen Höhe wie die Administration; das gilt auch, wenn nur ein Blade Platz hat. FT legt dafür die Variable --paneTop (Kopfzeile und Rand) an und verwendet sie für die Panels und den Baustein. Der Pfad steht klein im Blade-Kopf; Titel, ✕ und ‹, Fussleiste «Fertig» und Kopf ohne Linie sind wie bei der Administration. «Jobs» und «Monitor» zeigen ihre Zeilen als Karten, und bei schmalen Fenstern (ab 1280 px abwärts) erscheint nur noch ein Blade statt einer Seite, die quer scrollt (Stand Smart Albums 5e90aa8).`, en: `Jobs blades as high as the own panels (GD B7, hp-jobs.js/hp-jobs.css taken over again from Smart Albums, byte-equal): "Jobs", "Monitor" and the detail start and end at the same height as the administration; this also holds when only one blade fits. For this FT has the variable --paneTop (header and margin) and uses it for the panels and the building block. The path sits small in the blade head; title, ✕ and ‹, the «Done» footer and the head without a line are like the administration. «Jobs» and «Monitor» show their rows as cards, and in narrow windows (1280 px and below) only one blade appears instead of a page that scrolls sideways (Smart Albums 5e90aa8).` },
+      { type: 'CHG', de: `Bei offener Administration ist die Startspalte immer ausgeblendet, unabhängig von der Fensterbreite; die Administration ist dafür so breit wie sonst die Startspalte. Der erste Eintrag im Pfad oben holt die Startspalte zurück und schliesst alle Blades. Bleibt nur ein Panel oder Blade sichtbar, nimmt es die ganze Breite (Entscheid 181).`, en: `With the administration open the start column is always hidden, whatever the window width; the administration has the width the start column has otherwise. The first entry of the path at the top brings the start column back and closes all blades. When only one panel or blade is visible, it takes the whole width (decision 181).` },
+      { type: 'FIX', de: `Die Seite selbst scrollt nicht mehr: versteckte Vorlese-Texte der Schritte ragten unter der Schrittspalte hinaus und gaben eine zweite Scrollleiste.`, en: `The page itself no longer scrolls: hidden screen-reader texts of the steps reached below the step column and gave a second scrollbar.` },
+    ],
+  },
+  {
     version: '1.0.36',
     date: '2026-12-05',
     released: true,

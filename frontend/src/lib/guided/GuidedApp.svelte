@@ -375,16 +375,20 @@
     const ids = stack.map((p) => p.id);
     const leftW = Math.round(Math.min(380, Math.max(300, pageW * 0.32)));
     const family = pane === 'family'; // the family panel is narrow, the stats blade wide (up to 1100px), as in Mosaik
-    const width = { left: leftW, admin: 400, pane: family ? 300 : 520, pane2: 480, right: 640, album: 560, share: 480, hist: 480, histVideo: 640, histPhotos: 640, review: 640, jobs: 640 };
-    const track = { left: `${leftW}px`, admin: 'minmax(0,400px)', pane: family ? '300px' : pane === 'stats' ? 'minmax(0,1100px)' : 'minmax(0,520px)', pane2: 'minmax(0,480px)', right: 'minmax(0,1fr)', album: 'minmax(0,1fr)', share: 'minmax(0,480px)', hist: 'minmax(0,480px)', histVideo: 'minmax(0,1fr)', histPhotos: 'minmax(0,1fr)', review: 'minmax(0,1fr)', jobs: 'minmax(0,1fr)' };
+    // Decision 181 (O11, template Smart 1.0.179): with the Administration open the start column is always hidden,
+    // the Administration takes its width; the first crumb brings the start column back and closes all blades
+    const width = { left: leftW, admin: leftW, pane: family ? 300 : 520, pane2: 480, right: 640, album: 560, share: 480, hist: 480, histVideo: 640, histPhotos: 640, review: 640, jobs: 640 };
+    const track = { left: `${leftW}px`, admin: `${leftW}px`, pane: family ? '300px' : pane === 'stats' ? 'minmax(0,1100px)' : 'minmax(0,520px)', pane2: 'minmax(0,480px)', right: 'minmax(0,1fr)', album: 'minmax(0,1fr)', share: 'minmax(0,480px)', hist: 'minmax(0,480px)', histVideo: 'minmax(0,1fr)', histPhotos: 'minmax(0,1fr)', review: 'minmax(0,1fr)', jobs: 'minmax(0,1fr)' };
+    const min = admin ? 1 : 0; // decision 181: the start column never comes back while the Administration is open
     let used = 40 + width[ids.at(-1)];
     let first = ids.length - 1;
-    while (first > 0 && used + 16 + width[ids[first - 1]] <= pageW) {
+    while (first > min && used + 16 + width[ids[first - 1]] <= pageW) {
       first--;
       used += 16 + width[ids[first]];
     }
     const cols = ids.slice(first).map((id) => track[id]);
-    if (cols.length === 1) cols.push('minmax(0,1fr)');
+    if (cols.length === 1 && ids[first] !== 'left' && ids[first] !== 'admin') cols[0] = 'minmax(0,1fr)'; // decision 181: a panel or blade standing alone takes the whole width (start column and Administration alone keep theirs)
+    else if (cols.length === 1) cols.push('minmax(0,1fr)');
     return { ids, first, cols: cols.join(' ') };
   });
   const off = (id) => !narrow && fit.ids.indexOf(id) > -1 && fit.ids.indexOf(id) < fit.first;
@@ -704,7 +708,7 @@
     jobs = window.hpJobs.create({
       brand: 'ft',
       pane: { cls: '', text: '>' }, // [>] like FT's own panel buttons (.paneBtn, «>»)
-      done: 'wide', // GD B6: «Fertig» full width like FT's own panels
+      done: { wide: true }, // GD B6: «Fertig» full width like FT's own panels (FT's «Fertig» has no extra class)
       close: '×', // GD B6: same character as FT's own pane close button (.paneHead .x)
       lang: () => i18n.lang, // box texts follow the page language
       fetch: jobsFetch(() => i18n.lang), // server texts in English too
@@ -730,11 +734,9 @@
     });
     jobsSum = jobs.summary();
   }
-  // Two blades side by side or one, after the width of their column
+  // Re-render the row after a language switch; one or two blades follow the column width by themselves (hp-jobs ResizeObserver)
   $effect(() => {
-    void fit.cols;
-    void innerWidth;
-    void i18n.lang; // re-render the row after a language switch
+    void i18n.lang;
     if (jobs) tick().then(() => jobs?.render());
   });
   // Box «Administration» (O11, decision 147): «x Probleme · <areas>», err

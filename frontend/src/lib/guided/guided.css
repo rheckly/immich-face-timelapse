@@ -97,6 +97,10 @@
 .guided .mt { margin-top: 10px; }
 .guided .hidden { display: none !important; }
 
+/* Top of the panels (GD B7, O11): header height + main padding. One variable for the layout and for the jobs
+   blades (hp-jobs reads --paneTop), so the blades stay as high as the panels when the header changes */
+.guided { --headH: 65px; --mainPadY: 16px; --paneTop: calc(var(--headH) + var(--mainPadY)); }
+
 /* Header with path */
 .guided > header {
   flex: none;
@@ -104,6 +108,8 @@
   flex-wrap: wrap;
   gap: 12px;
   align-items: center;
+  box-sizing: border-box;
+  min-height: var(--headH);
   padding: 12px 20px;
   background: var(--card);
   border-bottom: 1px solid var(--line);
@@ -135,9 +141,9 @@
   grid-template-columns: clamp(300px, 32vw, 380px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   gap: 16px;
-  padding: 16px 20px;
+  padding: var(--mainPadY) 20px;
 }
-.guided .col { min-height: 0; min-width: 0; overflow: auto; }
+.guided .col { position: relative; min-height: 0; min-width: 0; overflow: auto; } /* relative: the hidden .sr spans stay inside the column, otherwise they make the page itself scroll (second scrollbar, GD B7) */
 .guided progress { width: 100%; height: 8px; margin-top: 6px; accent-color: var(--accent); }
 .guided .small { font-size: 12px; }
 
@@ -436,6 +442,7 @@
 }
 
 @media (max-width: 860px) {
+  .guided { --headH: 0px; --paneTop: 12px; } /* phone: panels and blades are full screen, the blade sits 12px inside the screen as in B6 */
   .guided > main { grid-template-columns: 1fr !important; padding: 12px; }
   .guided > header { padding: 10px 12px; }
   .guided .offLeft { display: revert !important; }
@@ -555,9 +562,17 @@
 .guided .adminRows { display: flex; flex-direction: column; gap: 8px; }
 
 /* Jobs blades (hp-jobs.js and hp-jobs.css from Smart Albums) */
-.guided { --hpj-close-size: 15px; --hpj-close-box: 25px; } /* ✕ and ‹ in the blade head like the FT pane close button .x (15px, 25px high); GD B6 */
-.guided .hpj .hpj-x, .guided .hpj .hpj-back { padding: 1px 10px; } /* GD B6: same padding as .paneHead .x, so «×» is 31×25 like FT; the frame comes from hp-jobs.css */
+.guided {
+  --hpj-top: var(--paneTop); /* blades as high as the panels (header + main padding), same variable as the layout */
+  --hpj-bottom: var(--mainPadY); /* bottom margin of the panels */
+  --hpj-title-size: 18px; /* like the panel title .paneHead h2 (18px, bold, so no --hpj-title-weight) */
+  --hpj-close-size: 15px; --hpj-close-w: 32px; --hpj-close-h: 25px; /* ✕ and ‹ like the pane close button .x */
+  --hpj-ft-pad: 10px 14px 12px; /* footer like .doneRow (10px 14px) plus the pane padding below (12px) */
+  --hpj-head-line: none; /* the panels have no line under the head */
+  --hpj-head-pad: 12px 14px 10px; /* like the panel head: pane padding 12px 14px, 10px below .paneHead */
+}
 .guided .jobsArea { min-width: 0; }
 @media (max-width: 860px) {
+  .guided { --hpj-bottom: 12px; } /* phone: 12px from the screen edge at the bottom like at the top (after the desktop value above) */
   .guided .jobsArea { position: fixed; inset: 0; z-index: 40; overflow: auto; background: var(--bg); padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)); }
 }
