@@ -571,6 +571,12 @@ export default {
     'Zahlen dieser App. Tage in Zürcher Zeit; Tageswerte bleiben {keep} Tage, ältere Aufrufe zählen nur im Total. Ohne Messenger-Vorschauen und Bots. Downloads zählen nur bei Links mit Download-Knopf, einmal pro Adresse und halbe Stunde.',
 
   // Über
+  'admin.title': 'Administration',
+  'admin.intro': 'Alles, was die App selbst betrifft: Einstellungen, Zahlen, Hintergrund-Jobs, Protokoll und Version.',
+  'admin.none': 'Keine Probleme · {version}',
+  'admin.one': '1 Problem',
+  'admin.many': '{n} Probleme',
+  'admin.noImmich': 'Immich nicht erreichbar',
   'about.title': 'Über',
   'changelog.title': 'Changelog',
   'changelog.button': 'Changelog anzeigen',

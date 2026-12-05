@@ -2,7 +2,7 @@
   // Guided view: the process as boxes on the left, each step opens a panel on
   // the right (Mosaik pattern). Uses the same API, settings and localStorage
   // keys as the classic view, so both views stay in sync.
-  import { onDestroy, onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { hpPage, hpTrack } from '../umami.js';
   import './guided.css';
   import AboutPane from './AboutPane.svelte';
@@ -48,7 +48,8 @@
   import { sanitizeFolderName, formatFolderVersion } from '../utils.js';
   import { handleError, showErrorAlert } from '../errorHandler.js';
   import { STORAGE_KEYS, WS, JOB_STATUS, API } from '../constants.js';
-  import { t, locale, fmt } from './i18n.svelte.js';
+  import { t, locale, fmt, i18n } from './i18n.svelte.js';
+  import { jobsFetch } from './jobsText.js';
 
   let { onswitch } = $props();
 
@@ -128,8 +129,14 @@
   // ---------- Panels ----------
   let pane = $state(null); // 'history' or the pane of a step
   let pane2 = $state(null); // 'f:<filter>' | 'adv' | 'music' | 'date' | 'pick'
+  // Administration (O11): one box and one blade with the rows Settings,
+  // Statistics, Jobs, Protocol and About; a row opens its panel right of it
+  const ADMIN_PANES = new Set(['settings', 'stats', 'protocol', 'about']);
+  let adminOnly = $state(false); // the blade is open without a panel right of it
+  let jobsOpen = $state(false); // blades of the Jobs row (hp-jobs.js)
+  let admin = $derived(adminOnly || jobsOpen || ADMIN_PANES.has(pane));
   // Statistics: each panel is an area (/app/<pane>, /app/start without one)
-  $effect(() => hpPage(pane || 'start'));
+  $effect(() => hpPage(pane || (admin ? 'admin' : 'start')));
   let titleWhich = $derived(pane === 'outro' ? 'outro' : 'intro'); // card whose image is picked in 'pick'
   let pickAlbum = $state(null); // level 3: album opened in the image picker
   function openPickAlbum(a) {
@@ -150,10 +157,14 @@
     writeJson(STORAGE_KEYS.guidedClosedBoxes, [...next]);
   }
 
-  // Whoever closes a panel also closes everything to the right of it
+  // Whoever closes a panel also closes everything to the right of it;
+  // 'admin' keeps the Administration blade, 'left' closes it too
   function closeRightOf(level) {
+    const toAdmin = level === 'admin';
+    if (toAdmin) level = 'left';
     const level2 = level === 'hist' || level === 'review';
     const keep = ['left', 'pane', 'pane2', 'right'].indexOf(level === 'album' ? 'right' : level2 ? 'pane2' : level);
+    if (keep < 1 && jobsOpen) jobs?.close();
     if (keep < 1) pane = null;
     if (keep < 2) pane2 = null;
     if (keep < 2) histDetail = null;
@@ -168,11 +179,17 @@
       right = false;
       loadOutputFolders(); // the gallery may have removed photos
     }
+    if (level === 'left') adminOnly = toAdmin; // last: jobs.close() above calls onClose
   }
   function openPane(name) {
-    if (pane === name) return closeRightOf('left');
+    if (pane === name) return closeRightOf(ADMIN_PANES.has(name) ? 'admin' : 'left');
     closeRightOf('left');
     pane = name;
+  }
+  // Box «Administration»: opens the blade alone, or closes it with all right of it
+  function toggleAdmin() {
+    const open = admin;
+    closeRightOf(open ? 'left' : 'admin');
   }
   function openPane2(key) {
     closeRightOf('pane');
@@ -199,7 +216,7 @@
   // Start: replaceState, each change: pushState, Back/Forward (popstate)
   // restores panel by panel, a reload stays in the open panel. Panels that need
   // a selection (history details, album, share, photos) are not kept.
-  const HASH_PANES = new Set([...STEPS.map((s) => s.pane), 'history', 'shares', 'family', 'stats', 'about', 'settings', 'protocol']);
+  const HASH_PANES = new Set([...STEPS.map((s) => s.pane), 'history', 'shares', 'family', 'stats', 'about', 'settings', 'protocol', 'admin']);
   const HASH_PANE2 = { changelog: ['about'], adv: ['quality'], date: ['format'], music: ['video'], pick: ['intro', 'outro'] };
   const pane2Fits = (p, p2) => (p2.startsWith('f:') ? p === 'quality' && FILTERS.some((f) => 'f:' + f.key === p2) : !!HASH_PANE2[p2]?.includes(p));
   function panesFromHash() {
@@ -207,14 +224,18 @@
     if (!p || !HASH_PANES.has(p) || (p !== 'result' && STEPS.some((s) => s.pane === p) && stepLocked(p))) return { p: null, p2: null };
     return { p, p2: p2 && pane2Fits(p, p2) ? p2 : null };
   }
+  // '#admin': the Administration blade alone (also with the Jobs blades);
+  // the old addresses (#settings, #stats, …) open it with their panel
   function applyHash() {
     const { p, p2 } = panesFromHash();
-    if (p === pane && p2 === pane2) return;
-    closeRightOf('left');
+    const toAdmin = p === 'admin';
+    if (toAdmin ? !pane && admin : p === pane && p2 === pane2) return;
+    closeRightOf(toAdmin ? 'admin' : 'left');
+    if (toAdmin) return;
     pane = p;
     pane2 = p2;
   }
-  const paneHash = () => (pane ? '#' + pane + (pane2 ? '/' + pane2 : '') : '');
+  const paneHash = () => (pane ? '#' + pane + (pane2 ? '/' + pane2 : '') : admin ? '#admin' : '');
   applyHash();
   history.replaceState(null, '', location.pathname + location.search + paneHash());
   $effect(() => {
@@ -337,6 +358,8 @@
   let narrow = $derived(innerWidth <= 860);
   let stack = $derived.by(() => {
     const s = [{ id: 'left', label: t('crumb.process') }];
+    if (admin) s.push({ id: 'admin', label: t('admin.title') });
+    if (jobsOpen) s.push({ id: 'jobs', label: 'Jobs' });
     if (pane) s.push({ id: 'pane', label: paneTitle(pane) });
     if (pane2) s.push({ id: 'pane2', label: pane2Title(pane2) });
     if (histDetail) s.push({ id: 'hist', label: histTitle });
@@ -352,8 +375,8 @@
     const ids = stack.map((p) => p.id);
     const leftW = Math.round(Math.min(380, Math.max(300, pageW * 0.32)));
     const family = pane === 'family'; // the family panel is narrow, the stats blade wide (up to 1100px), as in Mosaik
-    const width = { left: leftW, pane: family ? 300 : 520, pane2: 480, right: 640, album: 560, share: 480, hist: 480, histVideo: 640, histPhotos: 640, review: 640 };
-    const track = { left: `${leftW}px`, pane: family ? '300px' : pane === 'stats' ? 'minmax(0,1100px)' : 'minmax(0,520px)', pane2: 'minmax(0,480px)', right: 'minmax(0,1fr)', album: 'minmax(0,1fr)', share: 'minmax(0,480px)', hist: 'minmax(0,480px)', histVideo: 'minmax(0,1fr)', histPhotos: 'minmax(0,1fr)', review: 'minmax(0,1fr)' };
+    const width = { left: leftW, admin: 400, pane: family ? 300 : 520, pane2: 480, right: 640, album: 560, share: 480, hist: 480, histVideo: 640, histPhotos: 640, review: 640, jobs: 640 };
+    const track = { left: `${leftW}px`, admin: 'minmax(0,400px)', pane: family ? '300px' : pane === 'stats' ? 'minmax(0,1100px)' : 'minmax(0,520px)', pane2: 'minmax(0,480px)', right: 'minmax(0,1fr)', album: 'minmax(0,1fr)', share: 'minmax(0,480px)', hist: 'minmax(0,480px)', histVideo: 'minmax(0,1fr)', histPhotos: 'minmax(0,1fr)', review: 'minmax(0,1fr)', jobs: 'minmax(0,1fr)' };
     let used = 40 + width[ids.at(-1)];
     let first = ids.length - 1;
     while (first > 0 && used + 16 + width[ids[first - 1]] <= pageW) {
@@ -367,8 +390,10 @@
   const off = (id) => !narrow && fit.ids.indexOf(id) > -1 && fit.ids.indexOf(id) < fit.first;
 
   function onKeydown(e) {
-    if (e.key !== 'Escape' || stack.length < 2) return;
+    // hp-jobs closes its own top blade on Esc (document listener, preventDefault), so skip handled events
+    if (e.key !== 'Escape' || e.defaultPrevented || stack.length < 2) return;
     if (document.querySelector('.lightbox-overlay')) return; // the gallery closes its own lightbox
+    e.preventDefault();
     closeRightOf(stack.at(-2).id);
   }
 
@@ -653,6 +678,86 @@
       if (connected) connectWebSocket();
     }, WS.reconnectDelay);
   }
+  // ===== Jobs row (hp-jobs.js from Smart Albums, decisions 173 to 176, O11) =====
+  // The row «Jobs» in the Administration blade shows «x Probleme · y Jobs»;
+  // its blades (Monitor, Jobs, Detail) take the place of the panels right of
+  // the Administration blade. Face-Timelapse is one source without kiosks;
+  // its job has no buttons (started by hand in the process).
+  let jobsRowEl = $state(null);
+  let jobsBladesEl = $state(null);
+  let jobsSum = $state(null); // jobs.summary(): problems for the Administration box
+  let jobs = null;
+  // The row is in the page only once Immich is connected (the whole main
+  // waits for it), so the building block starts when both places exist and
+  // goes again with them
+  $effect(() => {
+    if (!window.hpJobs || !jobsRowEl || !jobsBladesEl) return;
+    untrack(startJobs);
+    return () => {
+      jobs?.destroy();
+      jobs = null;
+      jobsSum = null;
+      jobsOpen = false;
+    };
+  });
+  function startJobs() {
+    jobs = window.hpJobs.create({
+      brand: 'ft',
+      pane: { cls: '', text: '>' }, // [>] like FT's own panel buttons (.paneBtn, «>»)
+      done: 'wide', // GD B6: «Fertig» full width like FT's own panels
+      close: '×', // GD B6: same character as FT's own pane close button (.paneHead .x)
+      lang: () => i18n.lang, // box texts follow the page language
+      fetch: jobsFetch(() => i18n.lang), // server texts in English too
+      sources: [{ id: 'timelapse', name: 'Face-Timelapse', base: '/api/jobs' }],
+      row: jobsRowEl,
+      blades: jobsBladesEl,
+      onOpen() {
+        closeRightOf('admin');
+        jobsOpen = true;
+        tick().then(() => jobs?.render()); // measure the blades once they are shown
+      },
+      onClose() {
+        jobsOpen = false;
+      },
+      onChange() {
+        if (jobs) jobsSum = jobs.summary();
+      },
+      // Link «in den Einstellungen ändern» (only shown for a job with notify;
+      // Face-Timelapse has no notifications section yet)
+      onSettings() {
+        openPane('settings');
+      },
+    });
+    jobsSum = jobs.summary();
+  }
+  // Two blades side by side or one, after the width of their column
+  $effect(() => {
+    void fit.cols;
+    void innerWidth;
+    void i18n.lang; // re-render the row after a language switch
+    if (jobs) tick().then(() => jobs?.render());
+  });
+  // Box «Administration» (O11, decision 147): «x Probleme · <areas>», err
+  // colour for errors and overdue jobs or no Immich, else warn colour;
+  // without problems «Keine Probleme · <version>»
+  let adminSum = $derived.by(() => {
+    const areas = [];
+    let n = 0;
+    let level = 'ok';
+    if (jobsSum?.n) {
+      n += jobsSum.n;
+      areas.push(jobsSum.area);
+      level = jobsSum.level;
+    }
+    if (immich.status === 'error') {
+      n += 1;
+      areas.push('Immich');
+      if (level !== 'err') level = 'warn'; // GD: Immich nicht erreichbar is warn, not red
+    }
+    if (!n) return { level, head: '', rest: t('admin.none', { version: appVersion || '…' }) };
+    return { level, head: t(n === 1 ? 'admin.one' : 'admin.many', { n }), rest: areas.join(', ') };
+  });
+
   onDestroy(() => {
     if (wsReconnectTimeout) clearTimeout(wsReconnectTimeout);
     wsReconnectTimeout = null;
@@ -1181,7 +1286,7 @@
     <main bind:clientWidth={pageW} style:grid-template-columns={narrow ? null : fit.cols}>
       <!-- Left: the process -->
       <div class="col" class:offLeft={off('left')}>
-        {#if narrow && !pane}
+        {#if narrow && !pane && !admin}
           <section class="card welcomeTop welcomeBody">{@render welcome()}</section>
         {/if}
         {#if jobActive}
@@ -1414,42 +1519,55 @@
           </Box>
         </div>
 
-        <div id="g-box-settings">
-          <Box title={t('settings.title')} paneOpen={pane === 'settings'} onopen={() => openPane('settings')}>
-            <p class="muted">{t('settings.sum')}</p>
-          </Box>
-        </div>
-
         <div id="g-box-shares">
           <Box title={t('shares.title')} paneOpen={pane === 'shares'} onopen={() => openPane('shares')}>
             <p class="muted">{sharesSummary}</p>
           </Box>
         </div>
 
-        <div id="g-box-protocol">
-          <Box title={t('log.title')} paneOpen={pane === 'protocol'} onopen={() => openPane('protocol')}>
-            <p class="muted">{t('log.sum')}</p>
-          </Box>
-        </div>
-
-        <div id="g-box-stats">
-          <Box title={t('stats.title')} paneOpen={pane === 'stats'} onopen={() => openPane('stats')}>
-            <p class="muted">{statsSummary}</p>
-          </Box>
-        </div>
-
-        <div id="g-box-about">
-          <Box title={t('about.title')} paneOpen={pane === 'about'} onopen={() => openPane('about')}>
-            <!-- «Über» einheitlich (Roger 25.11.2026, replaces the dot of decision 75): own version · Immich version -->
-            <p class="muted aboutSum">
-              {appVersion || '…'}{#if immich.version} · Immich {immich.version.replace(/^v/, '')}{/if}
+        <!-- O11: one box for everything about the app itself -->
+        <div id="g-box-admin">
+          <Box title={t('admin.title')} paneOpen={admin} onopen={toggleAdmin}>
+            <p class="muted adminSum">
+              {#if adminSum.head}<span class={adminSum.level}>{adminSum.head}</span>{' · '}{/if}{adminSum.rest}
             </p>
           </Box>
         </div>
       </div>
 
+      <!-- Blade «Administration» (O11): always in the page, the Jobs row lives in it -->
+      <Pane title={t('admin.title')} level={1} hidden={!admin} offLeft={off('admin')} onclose={() => closeRightOf('left')}>
+        <p class="adminIntro">{t('admin.intro')}</p>
+        <div class="adminRows">
+          {#snippet adminRow(name, title, sum, warn = '')}
+            <div class="hpj-box hpj-arow">
+              <!-- the whole row opens the panel (as the Jobs row); keys use the [>] button -->
+              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+              <div class="hpj-brow" class:on={pane === name} onclick={() => openPane(name)}>
+                <span class="hpj-bl">{title}</span>
+                <button type="button" class="paneBtn" aria-label={t('box.open', { title })} onclick={(e) => { e.stopPropagation(); openPane(name); }}>&gt;</button>
+                <p class="hpj-sum">{sum}{#if warn}{' · '}<span class="warn">{warn}</span>{/if}</p>
+              </div>
+            </div>
+          {/snippet}
+          {@render adminRow('settings', t('settings.title'), t('settings.sum'))}
+          {@render adminRow('stats', t('stats.title'), statsSummary)}
+          <div id="g-row-jobs" bind:this={jobsRowEl}></div>
+          {@render adminRow('protocol', t('log.title'), t('log.sum'))}
+          {@render adminRow(
+            'about',
+            t('about.title'),
+            (appVersion || '…') + (immich.version && immich.status !== 'error' ? ' · Immich ' + immich.version.replace(/^v/, '') : ''),
+            immich.status === 'error' ? t('admin.noImmich') : '',
+          )}
+        </div>
+      </Pane>
+
       <!-- Start page while no panel is open (as Puzzle) -->
-      {#if !pane && !narrow}
+      <!-- Blades of the Jobs box (filled by hp-jobs.js, so always in the page) -->
+      <div class="jobsArea" class:offLeft={off('jobs')} style:display={jobsOpen ? null : 'none'} bind:this={jobsBladesEl}></div>
+
+      {#if !pane && !admin && !narrow}
         <aside class="pane l1 welcomePane" aria-label={t('home.welcome')}>
           <div class="panel welcomeBody">{@render welcome()}</div>
         </aside>
@@ -1457,7 +1575,7 @@
 
       <!-- Level 1: the panel of a step -->
       {#if pane}
-        <Pane title={paneTitle(pane)} level={1} offLeft={off('pane')} steps={stepNav(pane)} onclose={() => closeRightOf('left')}>
+        <Pane title={paneTitle(pane)} level={1} offLeft={off('pane')} steps={stepNav(pane)} onclose={() => closeRightOf(ADMIN_PANES.has(pane) ? 'admin' : 'left')}>
           {#if pane === 'family'}
             <FamilyPane {family} />
           {:else if pane === 'details'}

@@ -582,6 +582,12 @@ export default {
   'stats.foot':
     'Numbers of this app. Days in Zurich time; daily values are kept for {keep} days, older views only count in the total. Without messenger previews and bots. Downloads only count for links with a download button, once per address and half hour.',
 
+  'admin.title': 'Administration',
+  'admin.intro': 'Everything about the app itself: settings, numbers, background jobs, protocol and version.',
+  'admin.none': 'No problems · {version}',
+  'admin.one': '1 problem',
+  'admin.many': '{n} problems',
+  'admin.noImmich': 'Immich not reachable',
   'about.title': 'About',
   'about.sum': 'Version and origin of this app',
   'about.version': 'Version',

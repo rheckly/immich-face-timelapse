@@ -197,7 +197,7 @@ All optional features are simply hidden or off when their variables are missing.
 
 | Path | Description |
 |---|---|
-| `/app/config` | Settings (`config.toml`), shared links (`shares.json`), signing key of the login (`.session-key`), uploaded title images, extra fonts in `config/fonts` |
+| `/app/config` | Settings (`config.toml`), shared links (`shares.json`), job runs (`job-runs/YYYY-MM-DD.jsonl`, 90 days), signing key of the login (`.session-key`), uploaded title images, extra fonts in `config/fonts` |
 | `/app/output` | One folder per run (`<name>_<YYYY-MM-DD_HHMM>`) with video, frames and `run.json` |
 | `/app/music` | *(optional)* Music files (mp3, m4a, aac, wav, flac, ogg, opus); read-only is fine if you don't upload music in the UI |
 

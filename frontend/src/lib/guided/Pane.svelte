@@ -10,12 +10,13 @@
     offLeft = false,
     wide = false,
     steps = null, // { prev, next, std }: prev/next { label, onclick, disabled } or null, std { onclick } or null
+    hidden = false, // stays in the page but is not shown (e.g. Administration with the Jobs row)
     onclose,
     children,
   } = $props();
 </script>
 
-<aside class="pane l{level}" class:offLeft class:galleryPane={wide} aria-label={title}>
+<aside class="pane l{level}" class:offLeft class:galleryPane={wide} style:display={hidden ? 'none' : null} aria-label={title}>
   <div class="paneHead">
     <h2>{title}</h2>
     <button type="button" class="x" title={t('common.close')} aria-label={t('pane.close', { title })} onclick={onclose}>×</button>

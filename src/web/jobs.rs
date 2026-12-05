@@ -4,17 +4,23 @@
 //! Face-Timelapse has no recurring jobs, only one work at a time (a
 //! timelapse, or a video made again from a folder). So `jobs` stays empty and
 //! the running work is the one entry of `queue.items`. Every finished work is
-//! a run of the job [`JOB_KEY`] in `job-runs.jsonl` next to `config.toml`
-//! (the last [`RUNS_KEEP`]).
+//! a run of the job [`JOB_KEY`] in `job-runs/JJJJ-MM-TT.jsonl` next to
+//! `config.toml` (one file per local start day, [`RUNS_DAYS`] days; an old
+//! `job-runs.jsonl` is moved into them once and stays as `.bak`).
 //!
 //! Routes on the app port, never on the share port, with
 //! `Authorization: Bearer <SMART_HUB_API_KEY>` like `/api/internal/shares`
 //! (404 without the variable, 401 for a missing or wrong key):
 //! - `GET /api/internal/jobs`: state from memory only, nothing is measured
-//! - `GET /api/internal/jobs/runs?job=&n=`: runs, newest first
+//! - `GET /api/internal/jobs/runs?job=&n=&since=` or `?job=&day=JJJJ-MM-TT`:
+//!   runs, newest first (`day` not with `since` or `n`: 400)
+//! - `GET /api/internal/jobs/days?job=`: days with runs, errors and duration
 //! - `POST /api/internal/queue/{id}/cancel`: 202, 404 or 409
 //! - `GET /api/internal/protocol?n=&since=`: the protocol as German
 //!   sentences plus the run ends, newest first (see [`crate::web::protocol`])
+//!
+//! The Jobs box of the admin page (`hp-jobs.js`) reads the same answers
+//! without the key under `/api/jobs`, `/api/jobs/runs` and `/api/jobs/days`.
 
 use crate::web::shares::{configured_key, key_refusal};
 use crate::web::{AppState, JobStatus, Progress};
@@ -23,7 +29,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Local, SecondsFormat};
+use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, SecondsFormat};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -33,7 +39,7 @@ use std::sync::{Mutex, OnceLock};
 pub const API: u32 = 1;
 /// Short code of the brand in the hub.
 pub const BRAND: &str = "timelapse";
-/// Runs kept in `job-runs.jsonl`.
+/// Runs kept in memory (status and protocol).
 pub const RUNS_KEEP: usize = 300;
 /// Longest line in `summary`, `errors` and `details`.
 const LINE_MAX: usize = 300;
@@ -112,42 +118,138 @@ fn looks_like_ip(word: &str) -> bool {
 // Run log
 // ---------------------------------------------------------------------------
 
-/// `job-runs.jsonl` and its runs in memory (oldest first).
+/// Day files kept in `job-runs/`, today included.
+pub const RUNS_DAYS: i64 = 90;
+/// Highest `n` of `runs` without `since` (also the default).
+const RUNS_MAX_N: usize = 100;
+/// Highest `n` of `runs` with `since` (also the default).
+const RUNS_MAX_SINCE: usize = 1000;
+
+/// The runs in `job-runs/JJJJ-MM-TT.jsonl` (one file per local start day,
+/// [`RUNS_DAYS`] days) and the last [`RUNS_KEEP`] of them in memory (oldest
+/// first) for the status and the protocol.
 pub struct RunLog {
-    path: PathBuf,
+    dir: PathBuf,
+    old: PathBuf,
     runs: Mutex<Vec<Value>>,
+    pruned: Mutex<Option<NaiveDate>>,
+    /// Fixed "today" for tests.
+    fixed_today: Option<NaiveDate>,
 }
 
 impl RunLog {
-    /// Loads the last [`RUNS_KEEP`] runs of `path`; bad lines are skipped.
-    pub fn open(path: impl Into<PathBuf>) -> Self {
-        let path = path.into();
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let mut runs: Vec<Value> = text
-            .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect();
+    /// Opens the run log in `dir` (the folder of `config.toml`): moves an
+    /// old `job-runs.jsonl` into day files once (it stays as `.bak`), drops
+    /// day files older than [`RUNS_DAYS`] and loads the newest runs.
+    pub fn open(dir: impl Into<PathBuf>) -> Self {
+        Self::open_at(dir, None)
+    }
+
+    fn open_at(dir: impl Into<PathBuf>, fixed_today: Option<NaiveDate>) -> Self {
+        let base: PathBuf = dir.into();
+        let log = Self {
+            dir: base.join("job-runs"),
+            old: base.join("job-runs.jsonl"),
+            runs: Mutex::new(vec![]),
+            pruned: Mutex::new(None),
+            fixed_today,
+        };
+        log.migrate();
+        log.prune();
+        let mut runs = vec![];
+        for d in log.days_on_disk().into_iter().rev() {
+            runs.extend(read_lines(&log.day_path(d)));
+        }
         if runs.len() > RUNS_KEEP {
             runs.drain(..runs.len() - RUNS_KEEP);
         }
-        Self {
-            path,
-            runs: Mutex::new(runs),
+        *log.runs.lock().unwrap_or_else(|e| e.into_inner()) = runs;
+        log
+    }
+
+    fn today(&self) -> NaiveDate {
+        self.fixed_today
+            .unwrap_or_else(|| Local::now().date_naive())
+    }
+
+    /// Oldest day still kept.
+    fn first_day(&self) -> NaiveDate {
+        self.today() - chrono::Duration::days(RUNS_DAYS - 1)
+    }
+
+    fn day_path(&self, d: NaiveDate) -> PathBuf {
+        self.dir.join(format!("{}.jsonl", d.format("%Y-%m-%d")))
+    }
+
+    /// Days with a file, newest first.
+    fn days_on_disk(&self) -> Vec<NaiveDate> {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return vec![];
+        };
+        let mut days: Vec<NaiveDate> = entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                name.strip_suffix(".jsonl").and_then(|d| check_day(d).ok())
+            })
+            .collect();
+        days.sort_unstable_by(|a, b| b.cmp(a));
+        days
+    }
+
+    fn migrate(&self) {
+        if !self.old.exists() {
+            return;
+        }
+        let first = self.first_day();
+        let mut by_day: std::collections::BTreeMap<NaiveDate, Vec<Value>> = Default::default();
+        for r in read_lines(&self.old) {
+            if let Some(d) = run_day(&r).filter(|d| *d >= first) {
+                by_day.entry(d).or_default().push(r);
+            }
+        }
+        let moved = std::fs::create_dir_all(&self.dir).and_then(|_| {
+            for (d, runs) in &by_day {
+                for r in runs {
+                    append(&self.day_path(*d), r)?;
+                }
+            }
+            std::fs::rename(&self.old, self.old.with_extension("jsonl.bak"))
+        });
+        if let Err(e) = moved {
+            tracing::warn!("Jobs: old runs not moved: {}", e);
         }
     }
 
-    /// Adds a run. The file is appended to, and written anew once it would
-    /// hold more than [`RUNS_KEEP`] runs. Errors while writing stop nothing.
+    /// Drops day files older than [`RUNS_DAYS`] (at most once a day).
+    fn prune(&self) {
+        let today = self.today();
+        let mut pruned = self.pruned.lock().unwrap_or_else(|e| e.into_inner());
+        if *pruned == Some(today) {
+            return;
+        }
+        *pruned = Some(today);
+        let first = self.first_day();
+        for d in self.days_on_disk().into_iter().filter(|d| *d < first) {
+            if let Err(e) = std::fs::remove_file(self.day_path(d)) {
+                tracing::warn!("Jobs: old runs not deleted: {}", e);
+            }
+        }
+    }
+
+    /// Adds a run to the file of its start day. Errors while writing stop
+    /// nothing.
     pub fn add(&self, run: Value) {
+        let day = run_day(&run).unwrap_or_else(|| self.today());
         let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
         runs.push(run.clone());
-        let written = if runs.len() > RUNS_KEEP {
+        if runs.len() > RUNS_KEEP {
             let cut = runs.len() - RUNS_KEEP;
             runs.drain(..cut);
-            rewrite(&self.path, &runs)
-        } else {
-            append(&self.path, &run)
-        };
+        }
+        self.prune();
+        let written =
+            std::fs::create_dir_all(&self.dir).and_then(|_| append(&self.day_path(day), &run));
         if let Err(e) = written {
             tracing::warn!("Jobs: run log not written: {}", e);
         }
@@ -159,22 +261,94 @@ impl RunLog {
         runs.iter().rev().find(|r| r["job"] == job).cloned()
     }
 
-    /// All runs, oldest first.
+    /// The runs in memory, oldest first.
     pub fn all(&self) -> Vec<Value> {
         self.runs.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// `{runs: [...]}`, newest first, only of `job` when it is not empty.
-    pub fn history(&self, job: &str, n: usize) -> Value {
-        let runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
-        let list: Vec<&Value> = runs
-            .iter()
-            .rev()
-            .filter(|r| job.is_empty() || r["job"] == job)
-            .take(n)
-            .collect();
-        json!({ "runs": list })
+    /// `{runs: [...]}`, newest first, at most `n`, only of `job` when it is
+    /// not empty and only those that started strictly after `since`.
+    pub fn history(&self, job: &str, n: usize, since: Option<DateTime<FixedOffset>>) -> Value {
+        let mut first = self.first_day();
+        if let Some(t) = since {
+            // One day back for zones and the change of day
+            let day = t.with_timezone(&Local).date_naive() - chrono::Duration::days(1);
+            first = first.max(day);
+        }
+        let mut out: Vec<Value> = vec![];
+        for d in self.days_on_disk() {
+            if d < first || out.len() >= n {
+                break;
+            }
+            let mut day: Vec<Value> = read_lines(&self.day_path(d))
+                .into_iter()
+                .filter(|r| job.is_empty() || r["job"] == job)
+                .filter(|r| match since {
+                    None => true,
+                    Some(t) => run_time(r).is_some_and(|s| s > t),
+                })
+                .collect();
+            newest_first(&mut day);
+            let room = n - out.len();
+            out.extend(day.into_iter().take(room));
+        }
+        json!({ "runs": out })
     }
+
+    /// `{runs: [...]}`: all runs of `day`, newest first; none for a day
+    /// outside [`RUNS_DAYS`].
+    pub fn history_day(&self, job: &str, day: NaiveDate) -> Value {
+        if day < self.first_day() || day > self.today() {
+            return json!({ "runs": [] });
+        }
+        let mut runs: Vec<Value> = read_lines(&self.day_path(day))
+            .into_iter()
+            .filter(|r| job.is_empty() || r["job"] == job)
+            .collect();
+        newest_first(&mut runs);
+        json!({ "runs": runs })
+    }
+
+    /// `{days: [{day, runs, errors, duration}]}`: days with runs within
+    /// [`RUNS_DAYS`], newest first; `errors` counts runs that failed,
+    /// `duration` is the sum of their seconds.
+    pub fn days(&self, job: &str) -> Value {
+        let first = self.first_day();
+        let mut out = vec![];
+        for d in self.days_on_disk() {
+            if d < first {
+                break;
+            }
+            let (mut runs, mut errors, mut secs) = (0, 0, 0.0);
+            for r in read_lines(&self.day_path(d)) {
+                if !job.is_empty() && r["job"] != job {
+                    continue;
+                }
+                runs += 1;
+                if !r["ok"].as_bool().unwrap_or(false) {
+                    errors += 1;
+                }
+                secs += r["secs"].as_f64().unwrap_or(0.0);
+            }
+            if runs > 0 {
+                out.push(json!({
+                    "day": d.format("%Y-%m-%d").to_string(),
+                    "runs": runs,
+                    "errors": errors,
+                    "duration": (secs * 10.0).round() / 10.0,
+                }));
+            }
+        }
+        json!({ "days": out })
+    }
+}
+
+fn read_lines(path: &std::path::Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
 }
 
 fn append(path: &std::path::Path, run: &Value) -> std::io::Result<()> {
@@ -186,18 +360,72 @@ fn append(path: &std::path::Path, run: &Value) -> std::io::Result<()> {
     writeln!(f, "{}", run)
 }
 
-fn rewrite(path: &std::path::Path, runs: &[Value]) -> std::io::Result<()> {
-    let tmp = path.with_extension("jsonl.tmp");
-    let text: String = runs.iter().map(|r| format!("{}\n", r)).collect();
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+fn newest_first(runs: &mut [Value]) {
+    runs.sort_by_key(|r| std::cmp::Reverse(run_time(r).map_or(0, |t| t.timestamp_millis())));
+}
+
+/// Start of a run.
+fn run_time(r: &Value) -> Option<DateTime<FixedOffset>> {
+    r["start"].as_str().and_then(parse_iso)
+}
+
+/// Local day of a run by its start (its end otherwise).
+fn run_day(r: &Value) -> Option<NaiveDate> {
+    ["start", "end"]
+        .iter()
+        .find_map(|k| r[*k].as_str().and_then(parse_iso))
+        .map(|t| t.with_timezone(&Local).date_naive())
+}
+
+/// A point in time in ISO form; without a zone it is local time.
+fn parse_iso(s: &str) -> Option<DateTime<FixedOffset>> {
+    let s = s.trim();
+    if let Ok(t) = DateTime::parse_from_rfc3339(s) {
+        return Some(t);
+    }
+    for f in ["%Y-%m-%dT%H:%M%:z", "%Y-%m-%d %H:%M%:z"] {
+        if let Ok(t) = DateTime::parse_from_str(s, f) {
+            return Some(t);
+        }
+    }
+    let naive = [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M",
+    ]
+    .iter()
+    .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
+    .or_else(|| check_day(s).ok().and_then(|d| d.and_hms_opt(0, 0, 0)))?;
+    naive
+        .and_local_timezone(Local)
+        .earliest()
+        .map(|t| t.fixed_offset())
+}
+
+/// A day in the form `JJJJ-MM-TT`.
+fn check_day(s: &str) -> Result<NaiveDate, String> {
+    let s = s.trim();
+    let b = s.as_bytes();
+    let shape = b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        });
+    shape
+        .then(|| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+        .flatten()
+        .ok_or_else(|| "day: Datum JJJJ-MM-TT".to_string())
 }
 
 static RUNS: OnceLock<RunLog> = OnceLock::new();
 
-/// Opens `job-runs.jsonl` in `dir` (once, at the start of the server).
+/// Opens the run log in `dir` (once, at the start of the server).
 pub fn init(dir: &std::path::Path) {
-    let _ = RUNS.set(RunLog::open(dir.join("job-runs.jsonl")));
+    let _ = RUNS.set(RunLog::open(dir));
 }
 
 /// One run in the form of the contract (`last` plus `details`).
@@ -396,13 +624,19 @@ fn item(p: &Progress, r: &RunStart) -> Value {
 // Routes
 // ---------------------------------------------------------------------------
 
-/// Routes for the app port.
+/// Routes for the app port: the hub routes with the key, and the same
+/// answers for the Jobs box of the admin page (`/api/jobs`, login like
+/// every other `/api` route).
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/internal/jobs", get(internal_jobs))
         .route("/api/internal/jobs/runs", get(internal_runs))
+        .route("/api/internal/jobs/days", get(internal_days))
         .route("/api/internal/queue/{id}/cancel", post(internal_cancel))
         .route("/api/internal/protocol", get(internal_protocol))
+        .route("/api/jobs", get(session_jobs))
+        .route("/api/jobs/runs", get(session_runs))
+        .route("/api/jobs/days", get(session_days))
 }
 
 /// Entries in `GET /api/internal/protocol` (default and most).
@@ -465,51 +699,136 @@ async fn internal_jobs(State(state): State<AppState>, headers: HeaderMap) -> Res
     jobs_answer(&configured_key(), &state, &headers).await
 }
 
+async fn session_jobs(State(state): State<AppState>) -> Response {
+    jobs_body(&state).await
+}
+
 async fn jobs_answer(key: &str, state: &AppState, headers: &HeaderMap) -> Response {
     if let Some(refused) = key_refusal(key, headers) {
         return refused;
     }
+    jobs_body(state).await
+}
+
+async fn jobs_body(state: &AppState) -> Response {
     let p = state.progress.read().await.clone();
     let last = RUNS.get().and_then(|log| log.last(JOB_KEY));
     Json(report(&p, state.run_start().as_ref(), last.as_ref())).into_response()
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct RunsQuery {
     #[serde(default)]
     job: String,
     n: Option<String>,
+    since: Option<String>,
+    day: Option<String>,
 }
 
-/// `n` from 1 to 300 (default 100); `None` when it is no number.
-fn runs_n(n: Option<&str>) -> Option<usize> {
-    match n.map(str::trim).filter(|s| !s.is_empty()) {
-        None => Some(100),
-        Some(s) => s
-            .parse::<i64>()
-            .ok()
-            .map(|v| v.clamp(1, RUNS_KEEP as i64) as usize),
+/// What `runs` asks for.
+#[derive(Debug, PartialEq)]
+enum RunsAsk {
+    /// All runs of one day.
+    Day(NaiveDate),
+    /// The newest `n`, only those after `since`.
+    Newest(usize, Option<DateTime<FixedOffset>>),
+}
+
+/// Checks the query of `runs` (as `Jobs.runs_query` in Smart): `day` alone
+/// (not with `since` or `n`), else `n` from 1 to 100 without `since` and
+/// from 1 to 1000 with it (the highest is the default).
+fn runs_query(q: &RunsQuery) -> Result<RunsAsk, String> {
+    let given = |v: &Option<String>| {
+        v.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(day) = given(&q.day) {
+        if given(&q.since).is_some() {
+            return Err("day und since nicht zusammen".into());
+        }
+        if given(&q.n).is_some() {
+            return Err("day und n nicht zusammen".into());
+        }
+        return check_day(&day).map(RunsAsk::Day);
     }
+    let since = match given(&q.since) {
+        None => None,
+        Some(s) => Some(parse_iso(&s).ok_or("since: Zeitpunkt im ISO-Format")?),
+    };
+    let top = if since.is_some() {
+        RUNS_MAX_SINCE
+    } else {
+        RUNS_MAX_N
+    };
+    let n = match given(&q.n) {
+        None => top,
+        Some(s) => match s.parse::<i64>() {
+            Ok(v) if (1..=top as i64).contains(&v) => v as usize,
+            _ => return Err(format!("n: ganze Zahl von 1 bis {top}")),
+        },
+    };
+    Ok(RunsAsk::Newest(n, since))
 }
 
 async fn internal_runs(headers: HeaderMap, Query(q): Query<RunsQuery>) -> Response {
     runs_answer(&configured_key(), &headers, &q)
 }
 
+async fn session_runs(Query(q): Query<RunsQuery>) -> Response {
+    runs_body(RUNS.get(), &q)
+}
+
 fn runs_answer(key: &str, headers: &HeaderMap, q: &RunsQuery) -> Response {
     if let Some(refused) = key_refusal(key, headers) {
         return refused;
     }
-    let Some(n) = runs_n(q.n.as_deref()) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "n: number from 1 to 300" })),
-        )
-            .into_response();
+    runs_body(RUNS.get(), q)
+}
+
+fn runs_body(log: Option<&RunLog>, q: &RunsQuery) -> Response {
+    let ask = match runs_query(q) {
+        Ok(a) => a,
+        Err(msg) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+        }
     };
-    match RUNS.get() {
-        Some(log) => Json(log.history(&q.job, n)).into_response(),
-        None => Json(json!({ "runs": [] })).into_response(),
+    let Some(log) = log else {
+        return Json(json!({ "runs": [] })).into_response();
+    };
+    Json(match ask {
+        RunsAsk::Day(d) => log.history_day(&q.job, d),
+        RunsAsk::Newest(n, since) => log.history(&q.job, n, since),
+    })
+    .into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct DaysQuery {
+    #[serde(default)]
+    job: String,
+}
+
+async fn internal_days(headers: HeaderMap, Query(q): Query<DaysQuery>) -> Response {
+    days_answer(&configured_key(), &headers, &q)
+}
+
+async fn session_days(Query(q): Query<DaysQuery>) -> Response {
+    days_body(RUNS.get(), &q)
+}
+
+fn days_answer(key: &str, headers: &HeaderMap, q: &DaysQuery) -> Response {
+    if let Some(refused) = key_refusal(key, headers) {
+        return refused;
+    }
+    days_body(RUNS.get(), q)
+}
+
+fn days_body(log: Option<&RunLog>, q: &DaysQuery) -> Response {
+    match log {
+        Some(log) => Json(log.days(&q.job)).into_response(),
+        None => Json(json!({ "days": [] })).into_response(),
     }
 }
 
@@ -602,7 +921,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ft-jobs-{}-{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir.join("job-runs.jsonl")
+        dir
     }
 
     #[test]
@@ -777,24 +1096,264 @@ mod tests {
             .contains("bereit zum Auswählen"));
     }
 
+    fn day(s: &str) -> NaiveDate {
+        check_day(s).unwrap()
+    }
+
+    /// A run that starts at noon (UTC) of `d`, `secs` long.
+    fn run_on(d: &str, hour: u32, ok: bool, secs: f64) -> Value {
+        json!({
+            "job": JOB_KEY,
+            "id": format!("{d}-{hour}"),
+            "start": format!("{d}T{hour:02}:00:00+00:00"),
+            "ok": ok,
+            "secs": secs,
+        })
+    }
+
     #[test]
-    fn run_log_keeps_300_newest_first_and_survives_a_restart() {
-        let path = tmp("keep");
-        let log = RunLog::open(&path);
+    fn run_log_keeps_300_in_memory_and_writes_day_files() {
+        let dir = tmp("keep");
+        let today = day("2026-12-04");
+        let log = RunLog::open_at(&dir, Some(today));
         for i in 0..310 {
-            log.add(json!({ "job": JOB_KEY, "n": i }));
+            log.add(json!({ "job": JOB_KEY, "n": i, "start": "2026-12-04T12:00:00+00:00" }));
         }
-        let all = log.history("", 300);
-        assert_eq!(all["runs"].as_array().unwrap().len(), 300);
-        assert_eq!(all["runs"][0]["n"], 309);
-        assert_eq!(log.history("other", 10)["runs"], json!([]));
-        assert_eq!(log.history(JOB_KEY, 2)["runs"].as_array().unwrap().len(), 2);
-        let again = RunLog::open(&path);
-        let runs = again.history("", 300);
-        assert_eq!(runs["runs"].as_array().unwrap().len(), 300);
-        assert_eq!(runs["runs"][299]["n"], 10);
-        let lines = std::fs::read_to_string(&path).unwrap().lines().count();
-        assert_eq!(lines, 300);
+        assert_eq!(log.all().len(), 300);
+        assert_eq!(log.all()[0]["n"], 10);
+        let file = dir.join("job-runs").join("2026-12-04.jsonl");
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 310);
+        let again = RunLog::open_at(&dir, Some(today));
+        assert_eq!(again.all().len(), 300);
+        assert_eq!(again.last(JOB_KEY).unwrap()["n"], 309);
+        // A run without start goes to today
+        log.add(json!({ "job": JOB_KEY, "n": "x" }));
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 311);
+    }
+
+    #[test]
+    fn old_run_file_is_moved_into_day_files_once() {
+        let dir = tmp("migrate");
+        let old = dir.join("job-runs.jsonl");
+        let lines = [
+            run_on("2026-12-03", 12, true, 1.0).to_string(),
+            "kein json".to_string(),
+            run_on("2026-12-04", 9, false, 2.0).to_string(),
+            run_on("2026-12-04", 12, true, 3.0).to_string(),
+            // Older than 90 days: dropped
+            run_on("2026-09-01", 12, true, 4.0).to_string(),
+        ];
+        std::fs::write(&old, lines.join("\n") + "\n").unwrap();
+        let log = RunLog::open_at(&dir, Some(day("2026-12-04")));
+        assert!(!old.exists());
+        assert!(dir.join("job-runs.jsonl.bak").exists());
+        let runs = dir.join("job-runs");
+        let count = |d: &str| {
+            std::fs::read_to_string(runs.join(format!("{d}.jsonl")))
+                .map(|t| t.lines().count())
+                .unwrap_or(0)
+        };
+        assert_eq!(count("2026-12-03"), 1);
+        assert_eq!(count("2026-12-04"), 2);
+        assert_eq!(count("2026-09-01"), 0);
+        assert_eq!(log.all().len(), 3);
+        assert_eq!(log.last(JOB_KEY).unwrap()["id"], "2026-12-04-12");
+        // Opened again: nothing is moved twice
+        let again = RunLog::open_at(&dir, Some(day("2026-12-04")));
+        assert_eq!(again.all().len(), 3);
+        assert_eq!(count("2026-12-04"), 2);
+    }
+
+    #[test]
+    fn day_files_older_than_90_days_are_dropped() {
+        let dir = tmp("prune");
+        let runs = dir.join("job-runs");
+        std::fs::create_dir_all(&runs).unwrap();
+        for d in ["2026-09-05", "2026-09-06", "2026-12-04"] {
+            std::fs::write(
+                runs.join(format!("{d}.jsonl")),
+                format!("{}\n", run_on(d, 12, true, 1.0)),
+            )
+            .unwrap();
+        }
+        std::fs::write(runs.join("notes.txt"), "x").unwrap();
+        // First kept day: 2026-12-04 minus 89 days = 2026-09-06
+        let log = RunLog::open_at(&dir, Some(day("2026-12-04")));
+        assert!(!runs.join("2026-09-05.jsonl").exists());
+        assert!(runs.join("2026-09-06.jsonl").exists());
+        assert!(runs.join("notes.txt").exists());
+        assert_eq!(log.all().len(), 2);
+    }
+
+    #[test]
+    fn history_by_n_since_and_day() {
+        let dir = tmp("history");
+        let log = RunLog::open_at(&dir, Some(day("2026-12-04")));
+        log.add(run_on("2026-12-02", 12, true, 1.0));
+        log.add(run_on("2026-12-04", 8, true, 1.0));
+        log.add(run_on("2026-12-03", 12, false, 1.0));
+        log.add(run_on("2026-12-04", 12, true, 1.0));
+        log.add(json!({ "job": "other", "start": "2026-12-04T10:00:00+00:00" }));
+        let ids = |v: Value| -> Vec<String> {
+            v["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["id"].as_str().unwrap_or("-").to_string())
+                .collect()
+        };
+        assert_eq!(
+            ids(log.history(JOB_KEY, 100, None)),
+            [
+                "2026-12-04-12",
+                "2026-12-04-8",
+                "2026-12-03-12",
+                "2026-12-02-12"
+            ]
+        );
+        assert_eq!(
+            log.history("", 100, None)["runs"].as_array().unwrap().len(),
+            5
+        );
+        assert_eq!(
+            ids(log.history(JOB_KEY, 3, None)),
+            ["2026-12-04-12", "2026-12-04-8", "2026-12-03-12"]
+        );
+        let since = parse_iso("2026-12-03T12:00:00+00:00");
+        assert_eq!(
+            ids(log.history(JOB_KEY, 1000, since)),
+            ["2026-12-04-12", "2026-12-04-8"]
+        );
+        assert_eq!(
+            ids(log.history_day(JOB_KEY, day("2026-12-04"))),
+            ["2026-12-04-12", "2026-12-04-8"]
+        );
+        assert_eq!(
+            log.history_day(JOB_KEY, day("2026-12-01"))["runs"],
+            json!([])
+        );
+        // Outside the 90 days or in the future: no runs
+        assert_eq!(log.history_day("", day("2026-12-05"))["runs"], json!([]));
+        assert_eq!(log.history_day("", day("2026-01-01"))["runs"], json!([]));
+    }
+
+    #[test]
+    fn days_count_runs_errors_and_duration() {
+        let dir = tmp("days");
+        let log = RunLog::open_at(&dir, Some(day("2026-12-04")));
+        log.add(run_on("2026-12-03", 12, false, 1.25));
+        log.add(run_on("2026-12-04", 8, true, 2.0));
+        log.add(run_on("2026-12-04", 12, false, 3.04));
+        log.add(json!({ "job": "other", "start": "2026-12-02T10:00:00+00:00", "ok": true }));
+        assert_eq!(
+            log.days(JOB_KEY),
+            json!({ "days": [
+                { "day": "2026-12-04", "runs": 2, "errors": 1, "duration": 5.0 },
+                { "day": "2026-12-03", "runs": 1, "errors": 1, "duration": 1.3 },
+            ] })
+        );
+        assert_eq!(log.days("")["days"].as_array().unwrap().len(), 3);
+        assert_eq!(log.days("nothing"), json!({ "days": [] }));
+    }
+
+    #[test]
+    fn runs_query_follows_the_contract() {
+        let q = |n: Option<&str>, since: Option<&str>, d: Option<&str>| RunsQuery {
+            job: String::new(),
+            n: n.map(String::from),
+            since: since.map(String::from),
+            day: d.map(String::from),
+        };
+        let err = |r: Result<RunsAsk, String>| r.unwrap_err();
+        assert_eq!(
+            runs_query(&q(None, None, None)),
+            Ok(RunsAsk::Newest(100, None))
+        );
+        assert_eq!(
+            runs_query(&q(Some(""), None, None)),
+            Ok(RunsAsk::Newest(100, None))
+        );
+        assert_eq!(
+            runs_query(&q(Some("5"), None, None)),
+            Ok(RunsAsk::Newest(5, None))
+        );
+        for bad in ["0", "101", "abc", "2.5"] {
+            assert_eq!(
+                err(runs_query(&q(Some(bad), None, None))),
+                "n: ganze Zahl von 1 bis 100"
+            );
+        }
+        let t = parse_iso("2026-12-04T10:00:00Z");
+        assert_eq!(
+            runs_query(&q(None, Some("2026-12-04T10:00:00Z"), None)),
+            Ok(RunsAsk::Newest(1000, t))
+        );
+        assert_eq!(
+            runs_query(&q(Some("1000"), Some("2026-12-04T10:00:00Z"), None)),
+            Ok(RunsAsk::Newest(1000, t))
+        );
+        assert_eq!(
+            err(runs_query(&q(
+                Some("1001"),
+                Some("2026-12-04T10:00:00Z"),
+                None
+            ))),
+            "n: ganze Zahl von 1 bis 1000"
+        );
+        assert_eq!(
+            err(runs_query(&q(None, Some("gestern"), None))),
+            "since: Zeitpunkt im ISO-Format"
+        );
+        // Without a zone: local time
+        assert!(runs_query(&q(None, Some("2026-12-04T10:00"), None)).is_ok());
+        assert!(runs_query(&q(None, Some("2026-12-04"), None)).is_ok());
+        assert_eq!(
+            runs_query(&q(None, None, Some("2026-12-04"))),
+            Ok(RunsAsk::Day(day("2026-12-04")))
+        );
+        for bad in ["2026-13-01", "2026-02-30", "4.12.2026", "2026-1-04"] {
+            assert_eq!(
+                err(runs_query(&q(None, None, Some(bad)))),
+                "day: Datum JJJJ-MM-TT"
+            );
+        }
+        assert_eq!(
+            err(runs_query(&q(None, Some("2026-12-04"), Some("2026-12-04")))),
+            "day und since nicht zusammen"
+        );
+        assert_eq!(
+            err(runs_query(&q(Some("5"), None, Some("2026-12-04")))),
+            "day und n nicht zusammen"
+        );
+    }
+
+    #[tokio::test]
+    async fn runs_and_days_answers_read_the_log() {
+        let dir = tmp("answers");
+        let today = Local::now().date_naive();
+        let log = RunLog::open_at(&dir, Some(today));
+        let d = today.format("%Y-%m-%d").to_string();
+        log.add(run_on(&d, 12, true, 1.0));
+        let q = RunsQuery {
+            day: Some(d.clone()),
+            ..RunsQuery::default()
+        };
+        let v = body(runs_body(Some(&log), &q)).await;
+        assert_eq!(v["runs"].as_array().unwrap().len(), 1);
+        let bad = RunsQuery {
+            day: Some(d.clone()),
+            n: Some("5".into()),
+            ..RunsQuery::default()
+        };
+        let res = runs_body(Some(&log), &bad);
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body(res).await["error"], "day und n nicht zusammen");
+        let v = body(days_body(Some(&log), &DaysQuery::default())).await;
+        assert_eq!(v["days"][0]["day"], d);
+        assert_eq!(
+            body(days_body(None, &DaysQuery::default())).await,
+            json!({ "days": [] })
+        );
     }
 
     fn bearer(key: &str) -> HeaderMap {
@@ -816,10 +1375,8 @@ mod tests {
     #[tokio::test]
     async fn key_gates_every_route() {
         let state = AppState::new(crate::config::Config::default());
-        let q = RunsQuery {
-            job: String::new(),
-            n: None,
-        };
+        let q = RunsQuery::default();
+        let dq = DaysQuery::default();
         let none = HeaderMap::new();
         // Without the variable the routes do not exist
         assert_eq!(
@@ -828,6 +1385,10 @@ mod tests {
         );
         assert_eq!(
             runs_answer("", &bearer("x"), &q).status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            days_answer("", &bearer("x"), &dq).status(),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
@@ -843,6 +1404,7 @@ mod tests {
                 StatusCode::UNAUTHORIZED
             );
             assert_eq!(runs_answer("k", h, &q).status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(days_answer("k", h, &dq).status(), StatusCode::UNAUTHORIZED);
             assert_eq!(
                 cancel_answer("k", &state, "ft-1", h).await.status(),
                 StatusCode::UNAUTHORIZED
@@ -858,9 +1420,12 @@ mod tests {
         let res = runs_answer("k", &bearer("k"), &q);
         assert_eq!(res.status(), StatusCode::OK);
         assert!(body(res).await["runs"].is_array());
+        let res = days_answer("k", &bearer("k"), &dq);
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(body(res).await["days"].is_array());
         let bad = RunsQuery {
-            job: String::new(),
             n: Some("x".into()),
+            ..RunsQuery::default()
         };
         assert_eq!(
             runs_answer("k", &bearer("k"), &bad).status(),
@@ -901,16 +1466,6 @@ mod tests {
         );
         let v = body(jobs_answer("k", &state, &bearer("k")).await).await;
         assert_eq!(v["queue"]["items"][0]["state"], "cancelling");
-    }
-
-    #[test]
-    fn n_is_clamped_and_checked() {
-        assert_eq!(runs_n(None), Some(100));
-        assert_eq!(runs_n(Some("")), Some(100));
-        assert_eq!(runs_n(Some("0")), Some(1));
-        assert_eq!(runs_n(Some("999")), Some(300));
-        assert_eq!(runs_n(Some("5")), Some(5));
-        assert_eq!(runs_n(Some("abc")), None);
     }
 
     #[tokio::test]

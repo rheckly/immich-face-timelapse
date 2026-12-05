@@ -13,6 +13,7 @@
   --accent: #6db3d6;
   --on-accent: #111;
   --err: #ff8a8f;
+  --warn: #e0a050;
   --ok: #7fd18b;
   color-scheme: dark;
   height: 100vh;
@@ -33,6 +34,7 @@
   --accent: #2f6f8f;
   --on-accent: #fff;
   --err: #a4262c;
+  --warn: #a15c00;
   --ok: #2e7d32;
   color-scheme: light;
 }
@@ -542,4 +544,20 @@
   max-width: min(90vw, 480px); padding: 10px 16px; border-radius: 10px;
   background: var(--text, #222); color: var(--bg, #fff); font-size: 14px;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
+}
+
+/* Administration (O11): box with problems first, blade with one row per area
+   (B4 of the mockup); hp-jobs.css styles all rows (.hpj-arow), the brand sets the spacing */
+.guided .adminSum .warn { color: var(--warn); }
+.guided .adminSum .err, .guided .adminRows .err { color: var(--err); font-size: inherit; }
+.guided .adminRows .warn { color: var(--warn); }
+.guided .adminIntro { margin: 0 0 12px; font-size: 14px; color: var(--muted); }
+.guided .adminRows { display: flex; flex-direction: column; gap: 8px; }
+
+/* Jobs blades (hp-jobs.js and hp-jobs.css from Smart Albums) */
+.guided { --hpj-close-size: 15px; --hpj-close-box: 25px; } /* ✕ and ‹ in the blade head like the FT pane close button .x (15px, 25px high); GD B6 */
+.guided .hpj .hpj-x, .guided .hpj .hpj-back { padding: 1px 10px; } /* GD B6: same padding as .paneHead .x, so «×» is 31×25 like FT; the frame comes from hp-jobs.css */
+.guided .jobsArea { min-width: 0; }
+@media (max-width: 860px) {
+  .guided .jobsArea { position: fixed; inset: 0; z-index: 40; overflow: auto; background: var(--bg); padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom)); }
 }
